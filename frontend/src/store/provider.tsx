@@ -5,12 +5,20 @@ import { Provider } from 'react-redux';
 import { store } from './index';
 import { cacheApi } from './cacheApi';
 
-const GLOBAL_SYNC_INTERVAL_MS = 15000;
+const GLOBAL_SYNC_INTERVAL_MS = 30_000;
+const IDLE_PAUSE_MS = 180_000; // Pause background polling after 3 min idle so Render Free Tier can sleep
 
 function GlobalAutoSync() {
   useEffect(() => {
+    let lastActivityAt = Date.now();
+    let wasPausedForIdle = false;
+
     const triggerSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (Date.now() - lastActivityAt > IDLE_PAUSE_MS) {
+        wasPausedForIdle = true;
         return;
       }
       if (
@@ -27,19 +35,42 @@ function GlobalAutoSync() {
       }
     };
 
-    const intervalId = window.setInterval(triggerSync, GLOBAL_SYNC_INTERVAL_MS);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
+    const markActive = () => {
+      const shouldResumeSync = wasPausedForIdle;
+      lastActivityAt = Date.now();
+      if (shouldResumeSync) {
+        wasPausedForIdle = false;
         triggerSync();
       }
     };
+
+    const intervalId = window.setInterval(triggerSync, GLOBAL_SYNC_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        lastActivityAt = Date.now();
+        wasPausedForIdle = false;
+        triggerSync();
+      }
+    };
+    const handleFocus = () => {
+      lastActivityAt = Date.now();
+      wasPausedForIdle = false;
+      triggerSync();
+    };
+
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', triggerSync);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('scroll', markActive, { passive: true });
 
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', triggerSync);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('scroll', markActive);
     };
   }, []);
 

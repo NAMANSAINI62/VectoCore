@@ -6,6 +6,7 @@ PERSON, LOCATION, and NRP are never queried or acted on.
 """
 
 import asyncio
+import gc
 import re
 import time
 from typing import Any
@@ -178,6 +179,14 @@ class PrivacyDetector:
             }
             provider = NlpEngineProvider(nlp_configuration=nlp_config)
             nlp_engine = provider.create_engine()
+            # Drop unused heavy spaCy neural/linguistic pipes to save ~60-100 MB RAM on 512 MB instances.
+            # Only ALLOWED_STRUCTURED_ENTITIES (regex/checksum recognizers) are queried.
+            en_nlp = getattr(nlp_engine, "nlp", {}).get("en")
+            if en_nlp is not None:
+                for pipe_name in ("parser", "ner"):
+                    if en_nlp.has_pipe(pipe_name):
+                        en_nlp.remove_pipe(pipe_name)
+                gc.collect()
             analyzer = AnalyzerEngine(nlp_engine=nlp_engine, default_score_threshold=0.5)
             analyzer.registry.add_recognizer(AadhaarVerhoeffRecognizer())
             analyzer.registry.add_recognizer(IndianPanRecognizer())
