@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
@@ -87,6 +88,20 @@ def _describe_prompt_activity(message: str, model_label: str, input_lang: str, e
     if input_lang not in ("English", "") or eff_lang not in ("English", ""):
         return f"Translating {input_lang} nuance into {eff_lang} with {model_label}…"
     return f"Thinking & drafting response with {model_label}…"
+
+
+_CITATION_ARTIFACT_RE = re.compile(
+    r"\s*\[\[?\s*No citation available\s*\]?\]",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_model_artifacts(text: str) -> str:
+    """Strip leaked empty citation placeholders (e.g. [[No citation available]]) from model replies."""
+    if not text:
+        return text
+    cleaned = _CITATION_ARTIFACT_RE.sub("", text)
+    return re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned).strip()
 
 
 def build_tier_response_policy(tier: str) -> str:
@@ -243,6 +258,7 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
     if last_exc is not None:
         raise last_exc
 
+    full_text = _sanitize_model_artifacts(full_text)
     is_valid = validate_generated_response_language(full_text, eff_lang)
 
     # Bounded 1-retry if LLM violated effective_response_language
@@ -268,7 +284,7 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
                 retry_chunks.append(chunk)
         retry_text = "".join(retry_chunks)
         if retry_text.strip():
-            full_text = retry_text
+            full_text = _sanitize_model_artifacts(retry_text)
             is_valid = validate_generated_response_language(full_text, eff_lang)
 
     skip_cache = bool(state.get("skip_cache", False))

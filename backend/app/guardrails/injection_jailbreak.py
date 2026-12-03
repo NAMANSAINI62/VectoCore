@@ -165,7 +165,7 @@ class InjectionJailbreakDetector:
         """Run NeMo `self check input` on `text` under timeout and circuit breaker."""
         effective_mode = mode or LayerMode(self.settings.get_layer_mode("input"))
         t0 = time.perf_counter()
-        if layer == "input" and text:
+        if layer in ("input", "tool") and text:
             text = re.sub(r"https?://\S+", "<URL>", text)
 
         if require_available and not self.available:

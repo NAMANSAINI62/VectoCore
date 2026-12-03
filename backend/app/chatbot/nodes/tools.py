@@ -13,11 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.config import get_stream_writer
 from pydantic import BaseModel, Field
 
-from app.chatbot.prompts import (
-    TOOL_ROUTING_PROMPT_TEMPLATE,
-    WEB_RESEARCH_AGENT_PROMPT,
-    WEBSITE_RESEARCH_AGENT_PROMPT,
-)
+from app.chatbot.prompts import TOOL_ROUTING_PROMPT_TEMPLATE
 from app.chatbot.state import ChatState
 from app.guardrails.service import get_guardrails_service
 from app.guardrails.tools import MAX_TOOL_CALLS_PER_REQUEST, execute_tool
@@ -148,6 +144,8 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
                 injection_detector=svc.injection_detector,
                 secret_detector=svc.secret_scanner_detector,
             )
+            if "[TOOL OUTPUT BLOCKED" in out:
+                logger.warning("Live MCP tool '%s' output blocked by firewall: %s", name, out)
             results.append(f"[{name}]: {out}")
 
             # Auto-enrich sparse JS-SPA URL fetches (< 700 chars) with multi-source web search
@@ -177,6 +175,7 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
                         pass
         except Exception as exc:
             err_detail = re.sub(r"\s+", " ", str(exc)).strip()[:160]
+            logger.warning("Live MCP tool '%s' failed (%s): %s", name, type(exc).__name__, err_detail)
             target_info = f" for {args.get('url')}" if args.get("url") else ""
             results.append(
                 f"[{name} unavailable{target_info}]: {type(exc).__name__}"
@@ -184,7 +183,6 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
             )
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     used_fetch = any(str(c.get("name", "")) == "fetch__get_page" for c in tool_calls)
-    active_tool_prompt = WEBSITE_RESEARCH_AGENT_PROMPT if used_fetch else WEB_RESEARCH_AGENT_PROMPT
     source_hint = (
         "Note: Results labeled `[fetch__get_page]` are SITE sources ([S#-SITE]); "
         "results labeled `[search__web_search]` are WEB sources ([S#-WEB])."
@@ -195,8 +193,9 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
     history.append(
         SystemMessage(
             content=(
-                f"{active_tool_prompt}\n\n"
                 f"[LIVE MCP TOOL RESULTS — ALREADY RETRIEVED FOR YOU | Current Time: {now_utc}]\n"
+                "CRITICAL: Live web/page results are ALREADY provided below. Answer directly from these retrieved results "
+                "and NEVER claim that you lack real-time or internet access when the retrieved data contains the answer.\n"
                 f"{source_hint}\n\n"
                 + "\n".join(results)
             )

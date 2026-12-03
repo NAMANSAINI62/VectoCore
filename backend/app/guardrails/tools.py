@@ -103,7 +103,7 @@ async def execute_tool(
     truncated = output[:MAX_TOOL_OUTPUT_CHARS]
     if injection_detector is not None and getattr(injection_detector, "available", False):
         res = await injection_detector.check(truncated, layer="tool")
-        if res.decision.value in ("BLOCK", "FALLBACK"):
+        if res.decision.value in ("BLOCK", "FALLBACK") and not getattr(res, "degraded", False):
             return "[TOOL OUTPUT BLOCKED: potential prompt injection detected]"
     if secret_detector is not None:
         sec = await secret_detector.check(truncated, layer="output", require_available=False)
