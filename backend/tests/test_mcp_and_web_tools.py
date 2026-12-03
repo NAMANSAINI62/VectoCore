@@ -162,21 +162,35 @@ def test_mcp_call_tool_propagates_is_error_as_exception() -> None:
 
 
 def test_live_tool_detection_strictly_separates_fetch_and_search() -> None:
-    from app.chatbot.graph import _detect_live_tool_calls
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from app.chatbot.nodes.tools import _detect_live_tool_calls, decide_live_tool_calls
 
-    with patch("app.mcp.config.get_mcp_settings") as mock_cfg:
-        mock_cfg.return_value.MCP_ENABLED = True
-        fetch_calls = _detect_live_tool_calls("Summarize https://www.postgresql.org/about/ today")
-        assert [c["name"] for c in fetch_calls] == ["fetch__get_page"]
+    async def _run() -> None:
+        with patch("app.mcp.config.get_mcp_settings") as mock_cfg:
+            mock_cfg.return_value.MCP_ENABLED = True
+            fetch_calls = _detect_live_tool_calls("Summarize https://www.postgresql.org/about/ today")
+            assert [c["name"] for c in fetch_calls] == ["fetch__get_page"]
+            assert _detect_live_tool_calls("What is Docker?") == []
 
-        for q in (
-            "Search the web for latest Python release",
-            "आज भारत में सोने का भाव क्या है? वेब सर्च करके बताओ",
-            "Aaj Delhi ka mausam kya hai?",
-            "¿Cuál es el clima hoy en Madrid? Busca en la web.",
-            "Quelles sont les dernières actualités Docker aujourd'hui ?",
-        ):
-            search_calls = _detect_live_tool_calls(q)
-            assert [c["name"] for c in search_calls] == ["search__web_search"], f"Failed trigger for: {q}"
+            for q in (
+                "Search the web for latest Python release",
+                "आज भारत में सोने का भाव क्या है? वेब सर्च करके बताओ",
+                "Aaj Delhi ka mausam kya hai?",
+                "¿Cuál es el clima hoy en Madrid? Busca en la web.",
+                "Quelles sont les dernières actualités Docker aujourd'hui ?",
+            ):
+                fake_structured = AsyncMock()
+                fake_structured.ainvoke = AsyncMock(
+                    return_value=SimpleNamespace(use_web_search=True, search_query=q[:80])
+                )
+                fake_llm = MagicMock()
+                fake_llm.with_structured_output = MagicMock(return_value=fake_structured)
+                with (
+                    patch("app.chatbot.nodes.tools.get_memory_helper_candidates", return_value=[("gemini", "gemini-3.1-flash-lite")]),
+                    patch("app.chatbot.nodes.tools.get_chat_model", return_value=fake_llm),
+                ):
+                    search_calls = await decide_live_tool_calls(q)
+                assert [c["name"] for c in search_calls] == ["search__web_search"], f"Failed trigger for: {q}"
 
-        assert _detect_live_tool_calls("What is Docker?") == []
+    asyncio.run(_run())

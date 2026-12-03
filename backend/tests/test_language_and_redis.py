@@ -15,13 +15,10 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.cache import redis_client
-from app.chatbot.graph import (
-    SYSTEM_PROMPT,
-    check_cache,
-    generate_response,
-    persist_response,
-    validate_generated_response_language,
-)
+from app.chatbot.nodes.cache import check_cache
+from app.chatbot.nodes.generate import generate_response, validate_generated_response_language
+from app.chatbot.nodes.persist import persist_response
+from app.chatbot.nodes.prompt import SYSTEM_PROMPT
 from app.services.cache_engine import (
     SemanticCacheEngine,
     compute_exact_cache_key,
@@ -392,8 +389,14 @@ async def test_generate_response_retries_once_on_language_violation_and_skips_in
         "effective_response_language": "English",
     }
 
-    with patch("app.chatbot.graph.get_chat_model", return_value=MagicMock()), \
-         patch("app.chatbot.graph.get_stream_writer", return_value=lambda _evt: None):
+    from app.guardrails.schemas import Decision
+
+    fake_guardrails = SimpleNamespace(
+        check_output=AsyncMock(return_value=SimpleNamespace(effective_decision=Decision.ALLOW, redacted_content=None)),
+    )
+    with patch("app.chatbot.nodes.generate.get_chat_model", return_value=MagicMock()), \
+         patch("app.chatbot.nodes.generate.get_stream_writer", return_value=lambda _evt: None), \
+         patch("app.chatbot.nodes.generate.get_guardrails_service", return_value=fake_guardrails):
         out_ok = await generate_response(state_ok)
 
     assert out_ok["language_valid"] is True
@@ -405,8 +408,9 @@ async def test_generate_response_retries_once_on_language_violation_and_skips_in
         "पायथन एक बहुत अच्छी प्रोग्रामिंग भाषा है।",
     ])
     state_fail = {**state_ok, "prompt": prompt_retry_fail}
-    with patch("app.chatbot.graph.get_chat_model", return_value=MagicMock()), \
-         patch("app.chatbot.graph.get_stream_writer", return_value=lambda _evt: None):
+    with patch("app.chatbot.nodes.generate.get_chat_model", return_value=MagicMock()), \
+         patch("app.chatbot.nodes.generate.get_stream_writer", return_value=lambda _evt: None), \
+         patch("app.chatbot.nodes.generate.get_guardrails_service", return_value=fake_guardrails):
         out_fail = await generate_response(state_fail)
 
     assert out_fail["language_valid"] is False
@@ -423,7 +427,7 @@ async def test_generate_response_retries_once_on_language_violation_and_skips_in
     telemetry_mock = AsyncMock()
     mock_engine = SimpleNamespace(store=store_mock, record_telemetry=telemetry_mock)
 
-    with patch("app.chatbot.graph.SemanticCacheEngine", return_value=mock_engine):
+    with patch("app.chatbot.nodes.persist.SemanticCacheEngine", return_value=mock_engine):
         await persist_response({
             "db": db,
             "user_id": uuid.uuid4(),
@@ -513,9 +517,9 @@ async def test_check_cache_marks_live_mcp_query_as_fetch():
     db.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
     events: list[dict] = []
 
-    with patch("app.chatbot.graph.get_stream_writer", return_value=events.append), \
+    with patch("app.chatbot.nodes.cache.get_stream_writer", return_value=events.append), \
          patch("app.mcp.config.get_mcp_settings") as mock_cfg, \
-         patch("app.chatbot.graph.SemanticCacheEngine") as engine_cls:
+         patch("app.chatbot.nodes.cache.SemanticCacheEngine") as engine_cls:
         mock_cfg.return_value.MCP_ENABLED = True
         out = await check_cache({
             "db": db,

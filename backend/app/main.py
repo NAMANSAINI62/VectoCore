@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 import uvicorn
@@ -30,6 +31,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger("semantic_cache_api")
 settings = get_settings()
+
+# Configure LangSmith tracing cleanly when enabled via environment variables
+if settings.LANGSMITH_TRACING and settings.LANGSMITH_API_KEY.strip():
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = settings.LANGSMITH_API_KEY.strip()
+    os.environ["LANGSMITH_PROJECT"] = settings.LANGSMITH_PROJECT.strip() or "vectocore-prod"
+    os.environ["LANGSMITH_ENDPOINT"] = settings.LANGSMITH_ENDPOINT.strip() or "https://api.smith.langchain.com"
+    logger.info("LangSmith tracing enabled for project '%s'.", os.environ["LANGSMITH_PROJECT"])
 
 
 async def _expired_cache_cleanup_loop(interval_seconds: int = 3600) -> None:

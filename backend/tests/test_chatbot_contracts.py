@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -16,6 +17,7 @@ from app.schemas.chatbot import ChatCompletionRequest
 from app.api.v1.endpoints import chatbot as chatbot_endpoint
 from app.api.v1.endpoints.chatbot import _owned_conversation, _provider_error, _provider_status_code
 from app.chatbot import graph as chatbot_graph
+from app.chatbot.nodes import generate as generate_node, validate as validate_node
 from app.database.base import Base
 from app.guardrails.events import GuardrailEvent  # noqa: F401 - register guardrail_events in Base.metadata
 from app.models.chat import ChatConversation, ChatMessage
@@ -150,8 +152,16 @@ def test_graph_uses_history_and_persists_assistant_message(monkeypatch: pytest.M
             captured.extend(prompt.to_messages())
             return AIMessage(content="A streamed test response")
 
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
-        monkeypatch.setattr(chatbot_graph, "get_chat_model", lambda *_args, **_kwargs: RunnableLambda(fake_model))
+        from app.guardrails.schemas import Decision
+        from types import SimpleNamespace
+
+        fake_guardrails = SimpleNamespace(
+            get_runtime_canary=lambda: "CANARY-TEST",
+            check_output=AsyncMock(return_value=SimpleNamespace(effective_decision=Decision.ALLOW, redacted_content=None)),
+        )
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(generate_node, "get_chat_model", lambda *_args, **_kwargs: RunnableLambda(fake_model))
+        monkeypatch.setattr(generate_node, "get_guardrails_service", lambda: fake_guardrails)
 
         async with sessions() as session:
             session.add(User(id=user_id, full_name="Test User", email="chat-test@example.com", password_hash="unused"))
@@ -269,10 +279,17 @@ def test_gemini_proactive_and_reactive_model_failover(monkeypatch: pytest.Monkey
                 return RunnableLambda(_raise)
             return RunnableLambda(lambda _inp: AIMessage(content="Served by fallback 3.1 Flash-Lite."))
 
-        monkeypatch.setattr(chatbot_graph, "get_chat_model", fake_get_chat_model)
+        from app.guardrails.schemas import Decision
+        from types import SimpleNamespace
+
+        fake_guardrails = SimpleNamespace(
+            check_output=AsyncMock(return_value=SimpleNamespace(effective_decision=Decision.ALLOW, redacted_content=None)),
+        )
+        monkeypatch.setattr(generate_node, "get_chat_model", fake_get_chat_model)
+        monkeypatch.setattr(generate_node, "get_guardrails_service", lambda: fake_guardrails)
 
         async def _run_reactive():
-            monkeypatch.setattr(chatbot_graph, "get_stream_writer", lambda: (lambda _evt: None))
+            monkeypatch.setattr(generate_node, "get_stream_writer", lambda: (lambda _evt: None))
             return await chatbot_graph.generate_response({
                 "message": "What is TTL?",
                 "provider": "gemini",
@@ -376,7 +393,7 @@ def test_gemini_intent_complexity_dynamic_routing():
 
 
 def test_tier_response_depth_policies():
-    from app.chatbot.graph import build_tier_response_policy
+    from app.chatbot.nodes.generate import build_tier_response_policy
     from app.llm import registry
 
     # Merged Deep Research + Complex models both resolve to deep_research
@@ -386,7 +403,7 @@ def test_tier_response_depth_policies():
     assert tier_complex == "deep_research"
     deep_policy = build_tier_response_policy(tier_complex)
     assert "DEEP RESEARCH TIER" in deep_policy
-    assert "DEFAULT MODE (BALANCED)" in deep_policy
+    assert "ALWAYS DETAILED" in deep_policy
     assert "in-depth" in deep_policy
     assert "vistaar se" in deep_policy and "विस्तार से" in deep_policy
 

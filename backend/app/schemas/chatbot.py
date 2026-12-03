@@ -27,6 +27,7 @@ class ChatCompletionRequest(BaseModel):
     message: str = Field(min_length=1, max_length=25000)
     provider: str = Field(default=_settings.CHAT_DEFAULT_PROVIDER, min_length=2, max_length=40)
     model: str = Field(default=_settings.GROQ_DEFAULT_MODEL, min_length=2, max_length=160)
+    memory_enabled: bool = True
 
     @field_validator("message")
     @classmethod
@@ -75,6 +76,7 @@ class ModelResponse(BaseModel):
     name: str
     provider: str
     tier: str | None = None
+    supports_memory: bool = False
 
 
 class TextToSpeechRequest(BaseModel):

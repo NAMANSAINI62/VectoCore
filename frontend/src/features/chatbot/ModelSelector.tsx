@@ -17,6 +17,7 @@ export type Model = {
   name: string;
   provider: string;
   tier?: string | null;
+  supports_memory?: boolean;
 };
 
 export type Provider = {

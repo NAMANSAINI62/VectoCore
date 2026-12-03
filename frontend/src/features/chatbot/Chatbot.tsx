@@ -1,28 +1,23 @@
 'use client';
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Bookmark,
-  Check,
-  Copy,
-  Globe,
   LoaderCircle,
   MessageSquarePlus,
   PanelLeftOpen,
-  Pause,
   Sparkles,
-  ThumbsDown,
-  ThumbsUp,
-  Volume2,
-  Zap,
 } from 'lucide-react';
 import { useDispatch } from 'react-redux';
 import { ApiClient } from '@/lib/apiClient';
 import { getSavedDefaultModel } from '@/lib/preferences';
 import { cacheApi, useGetCacheStatsQuery } from '@/store/cacheApi';
+import {
+  chatbotApi,
+  useGetConversationsQuery,
+  useGetModelsQuery,
+  useGetProvidersQuery,
+} from '@/store/chatbotApi';
 import { AIChatInput } from './AIChatInput';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
 import {
@@ -36,99 +31,26 @@ import {
   MessageTimelineScrubber,
   TimelineTurn,
 } from './MessageTimelineScrubber';
-import { Model, Provider } from './ModelSelector';
-
-const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        a: ({ href, children, ...props }) => (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={href}
-            className="inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-semibold underline decoration-dotted hover:opacity-80 transition-opacity"
-            {...props}
-          >
-            {children}
-          </a>
-        ),
-      }}
-    >
-      {content}
-    </ReactMarkdown>
-  );
-});
-
-function ResponseLoadingBar({
-  statusText,
-  elapsedMs,
-  expectedMs,
-}: {
-  statusText?: string;
-  elapsedMs: number;
-  expectedMs?: number;
-}) {
-  const hasBaseline = typeof expectedMs === 'number' && expectedMs > 0;
-  const elapsedSec = (elapsedMs / 1000).toFixed(1);
-  const expectedSec = hasBaseline ? (expectedMs / 1000).toFixed(1) : null;
-  const remainingSec = hasBaseline ? Math.max(0, (expectedMs - elapsedMs) / 1000).toFixed(1) : null;
-  const overBaseline = hasBaseline && elapsedMs > expectedMs;
-  const pct = hasBaseline
-    ? overBaseline
-      ? 95
-      : Math.min(94, Math.max(4, Math.round((elapsedMs / expectedMs) * 94)))
-    : Math.min(90, Math.max(8, Math.round((elapsedMs / 5000) * 80)));
-
-  return (
-    <div className="w-full max-w-md space-y-2 rounded-xl border border-[var(--border)] bg-[var(--muted)]/50 px-3.5 py-2.5 text-[12px] text-[var(--muted-foreground)]">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-            <span className="absolute inset-0 rounded-full border-2 border-[var(--accent)]/30 border-t-[var(--accent)] animate-spin" />
-            <Sparkles className="h-2.5 w-2.5 text-[var(--accent)] animate-pulse" />
-          </span>
-          <span className="truncate font-medium tracking-tight text-[var(--foreground)]">
-            {statusText || 'Thinking & exploring…'}
-          </span>
-        </div>
-        <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--foreground)]">
-          {elapsedSec}s
-          {hasBaseline && (
-            <span className="font-normal text-[var(--muted-foreground)]">
-              {overBaseline ? ` / ~${expectedSec}s avg` : ` · ~${remainingSec}s left`}
-            </span>
-          )}
-        </span>
-      </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border)]">
-        <div
-          className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${overBaseline ? 'animate-pulse' : ''}`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      {hasBaseline && (
-        <p className="text-[10.5px] text-[var(--muted-foreground)]">
-          {overBaseline
-            ? `Taking longer than this model's ${expectedSec}s historical average…`
-            : `Estimated from this model's real ${expectedSec}s average latency`}
-        </p>
-      )}
-    </div>
-  );
-}
+import { MessageBubble } from './components/MessageBubble';
+import { useTextToSpeech } from './hooks/useTextToSpeech';
 
 export function Chatbot() {
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [models, setModels] = useState<Model[]>([]);
+  const {
+    data: providers = [],
+    isLoading: providersLoading,
+    error: providersError,
+  } = useGetProvidersQuery();
+  const { data: models = [], isLoading: modelsLoading } = useGetModelsQuery();
+  const { data: conversationsData = [], isLoading: conversationsLoading } = useGetConversationsQuery();
+
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [provider, setProvider] = useState('groq');
   const [model, setModel] = useState('openai/gpt-oss-20b');
-  const [loading, setLoading] = useState(true);
+  const loading = providersLoading || modelsLoading || conversationsLoading;
+  const initializedModelRef = useRef(false);
+
   const dispatch = useDispatch();
   const [sending, setSending] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -153,16 +75,13 @@ export function Chatbot() {
     }, 100);
     return () => window.clearInterval(id);
   }, [sending]);
+
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [likedMap, setLikedMap] = useState<Record<string, 'up' | 'down'>>({});
   const [bookmarkedMap, setBookmarkedMap] = useState<Record<string, boolean>>({});
-  const [ttsLoadingId, setTtsLoadingId] = useState<string | null>(null);
-  const [playingId, setPlayingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
-
-  // Sidebar collapse toggle & timeline scrubber state
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   useEffect(() => {
@@ -170,18 +89,17 @@ export function Chatbot() {
       setIsSidebarCollapsed(true);
     }
   }, []);
+
   const [openingChat, setOpeningChat] = useState(false);
   const [activeTurnIndex, setActiveTurnIndex] = useState(0);
   const [highlightedTurnId, setHighlightedTurnId] = useState<string | null>(null);
+
+  const { ttsLoadingId, playingId, toggleSpeech } = useTextToSpeech(setError);
 
   const abortRef = useRef<AbortController | null>(null);
   const openAbortRef = useRef<AbortController | null>(null);
   const openingIdRef = useRef<string | null>(null);
   const conversationCacheRef = useRef<Map<string, Conversation>>(new Map());
-  const ttsCacheRef = useRef<Map<string, string[]>>(new Map());
-  const ttsObjectUrlsRef = useRef<Set<string>>(new Set());
-  const ttsSessionRef = useRef(0);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const streamScrollRef = useRef<HTMLDivElement>(null);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -196,43 +114,44 @@ export function Chatbot() {
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const syncInFlightRef = useRef(false);
-
-  useEffect(() => {
-    const objectUrls = ttsObjectUrlsRef.current;
-    const cacheMap = ttsCacheRef.current;
-    return () => {
-      ttsSessionRef.current += 1;
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = '';
-      }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      objectUrls.forEach((url) => URL.revokeObjectURL(url));
-      objectUrls.clear();
-      cacheMap.clear();
-    };
-  }, []);
+  const lastSyncAtRef = useRef(0);
 
   const refreshConversations = useCallback(async () => {
-    const rows = await ApiClient.get<Conversation[]>(`${API}/conversations`);
+    dispatch(chatbotApi.util.invalidateTags(['Conversations']));
+  }, [dispatch]);
+
+  useEffect(() => {
     setConversations((prev) => {
       if (
-        prev.length === rows.length &&
-        prev.every((c, i) => c.id === rows[i].id && c.title === rows[i].title && c.updated_at === rows[i].updated_at)
+        prev.length === conversationsData.length &&
+        prev.every(
+          (c, i) =>
+            c.id === conversationsData[i].id &&
+            c.title === conversationsData[i].title &&
+            c.updated_at === conversationsData[i].updated_at,
+        )
       ) {
         return prev;
       }
-      return rows;
+      return conversationsData;
     });
-  }, []);
+  }, [conversationsData]);
 
   useEffect(() => {
     const handleGlobalSync = async () => {
-      if (syncInFlightRef.current || sendingRef.current || editingIdRef.current !== null) {
+      if (
+        syncInFlightRef.current ||
+        sendingRef.current ||
+        editingIdRef.current !== null ||
+        (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+      ) {
         return;
       }
+      const now = Date.now();
+      if (now - lastSyncAtRef.current < 30_000) {
+        return;
+      }
+      lastSyncAtRef.current = now;
       syncInFlightRef.current = true;
       try {
         await refreshConversations();
@@ -250,7 +169,7 @@ export function Chatbot() {
           }
         }
       } catch {
-        // Silent background sync: do not disrupt active typing with transient network errors
+        // Silent background sync
       } finally {
         syncInFlightRef.current = false;
       }
@@ -261,50 +180,41 @@ export function Chatbot() {
   }, [refreshConversations]);
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      ApiClient.get<Provider[]>(`${API}/providers`),
-      ApiClient.get<Model[]>(`${API}/models`),
-      ApiClient.get<Conversation[]>(`${API}/conversations`),
-    ])
-      .then(([providerRows, modelRows, conversationRows]) => {
-        if (!active) return;
-        setProviders(providerRows);
-        setModels(modelRows);
-        setConversations(conversationRows);
+    if (providersError) {
+      setError('Could not connect to the chatbot service.');
+    }
+  }, [providersError]);
 
-        const savedDefault = getSavedDefaultModel();
-        const savedProvider = savedDefault
-          ? providerRows.find((item) => item.id === savedDefault.provider && item.configured && item.models.includes(savedDefault.modelId))
-          : undefined;
+  useEffect(() => {
+    if (initializedModelRef.current || providers.length === 0) return;
+    initializedModelRef.current = true;
 
-        if (savedProvider && savedDefault) {
-          setProvider(savedProvider.id);
-          setModel(savedDefault.modelId);
-        } else {
-          const defaultProvider =
-            providerRows.find((item) => item.id === 'groq' && item.configured) ??
-            providerRows.find((item) => item.configured) ??
-            providerRows[0];
+    const savedDefault = getSavedDefaultModel();
+    const savedProvider = savedDefault
+      ? providers.find(
+          (item) => item.id === savedDefault.provider && item.configured && item.models.includes(savedDefault.modelId),
+        )
+      : undefined;
 
-          if (defaultProvider) {
-            setProvider(defaultProvider.id);
-            const firstModel = defaultProvider.models[0];
-            if (firstModel) {
-              setModel(firstModel);
-            }
-          }
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Could not connect to the chatbot service.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    if (savedProvider && savedDefault) {
+      setProvider(savedProvider.id);
+      setModel(savedDefault.modelId);
+    } else {
+      const defaultProvider =
+        providers.find((item) => item.id === 'groq' && item.configured) ??
+        providers.find((item) => item.configured) ??
+        providers[0];
 
+      if (defaultProvider) {
+        setProvider(defaultProvider.id);
+        const firstModel = defaultProvider.models[0];
+        if (firstModel) setModel(firstModel);
+      }
+    }
+  }, [providers]);
+
+  useEffect(() => {
     return () => {
-      active = false;
       abortRef.current?.abort();
     };
   }, []);
@@ -332,8 +242,6 @@ export function Chatbot() {
   }, [activeId, loading, messages.length, sending]);
 
   const activeProvider = providers.find((item) => item.id === provider);
-
-  // Dynamic calculation for "X of Y" counter
   const totalCount = conversations.length;
   const currentPositionIndex = activeId ? conversations.findIndex((c) => c.id === activeId) : -1;
   const currentCounterNumber = currentPositionIndex !== -1 ? currentPositionIndex + 1 : totalCount > 0 ? 1 : 0;
@@ -356,7 +264,6 @@ export function Chatbot() {
     openAbortRef.current = controller;
     openingIdRef.current = id;
 
-    // Instant optimistic switch + instant cached messages if available
     setActiveId(id);
     setError(null);
     setSending(false);
@@ -412,7 +319,7 @@ export function Chatbot() {
     let latestConversationId = activeId;
     try {
       await consumeChatStream(
-        { conversation_id: activeId, message: text, provider, model },
+        { conversation_id: activeId, message: text, provider, model, memory_enabled: true },
         controller.signal,
         (evt) => {
           const { event: eventName, data } = evt;
@@ -453,6 +360,10 @@ export function Chatbot() {
                         similarity_score: typeof data.similarity_score === 'number' ? data.similarity_score : undefined,
                         lookup_latency_ms: typeof data.lookup_latency_ms === 'number' ? data.lookup_latency_ms : 0,
                         saved_tokens: typeof data.saved_tokens === 'number' ? data.saved_tokens : undefined,
+                        memory_used: typeof data.memory_used === 'boolean' ? data.memory_used : undefined,
+                        memory_window_messages:
+                          typeof data.memory_window_messages === 'number' ? data.memory_window_messages : undefined,
+                        memory_tokens: typeof data.memory_tokens === 'number' ? data.memory_tokens : undefined,
                       },
                     }
                   : item,
@@ -480,10 +391,9 @@ export function Chatbot() {
                       model_id: (data.model as string) ?? model,
                       created_at: new Date().toISOString(),
                       status_text: undefined,
-                      switched_note:
-                        switchedFrom
-                          ? `Auto-switched from ${switchedFrom}${switchReason ? ` (${switchReason})` : ''}`
-                          : item.switched_note,
+                      switched_note: switchedFrom
+                        ? `Auto-switched from ${switchedFrom}${switchReason ? ` (${switchReason})` : ''}`
+                        : item.switched_note,
                     };
                   }
                   return item;
@@ -581,250 +491,11 @@ export function Chatbot() {
     }
   };
 
-  const splitSpeechChunks = (text: string, firstChunkMax = 450, nextChunkMax = 1800): string[] => {
-    const cleaned = text.trim();
-    if (!cleaned) return [];
-    if (cleaned.length <= firstChunkMax) return [cleaned];
-    const sentences = cleaned.split(/(?<=[.!?।])\s+/).filter(Boolean);
-    const chunks: string[] = [];
-    let current = '';
-    const activeLimit = () => (chunks.length === 0 ? firstChunkMax : nextChunkMax);
-    for (const s of sentences) {
-      const maxLen = activeLimit();
-      if (s.length > maxLen) {
-        if (current) {
-          chunks.push(current.trim());
-          current = '';
-        }
-        const words = s.split(/\s+/);
-        let part = '';
-        for (const w of words) {
-          const limit = activeLimit();
-          const candidate = part ? `${part} ${w}` : w;
-          if (candidate.length > limit) {
-            if (part) chunks.push(part.trim());
-            part = w.slice(0, limit);
-          } else {
-            part = candidate;
-          }
-        }
-        if (part) current = part;
-      } else if (current && current.length + 1 + s.length > maxLen) {
-        chunks.push(current.trim());
-        current = s;
-      } else {
-        current = current ? `${current} ${s}` : s;
-      }
-    }
-    if (current.trim()) chunks.push(current.trim());
-    return chunks.length > 0 ? chunks : [cleaned.slice(0, firstChunkMax)];
-  };
-
-  const fetchTtsUrl = async (chunk: string): Promise<string> => {
-    const res = await fetch(`${API}/chat/tts`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: chunk }),
-    });
-    if (!res.ok) throw new Error(`TTS failed (${res.status})`);
-    const buf = await res.arrayBuffer();
-    if (!buf || buf.byteLength < 44) {
-      throw new Error('Empty audio payload from TTS endpoint');
-    }
-    const mime = res.headers.get('content-type') || 'audio/mpeg';
-    const blob = new Blob([buf], { type: mime });
-    const url = URL.createObjectURL(blob);
-    ttsObjectUrlsRef.current.add(url);
-    return url;
-  };
-
-  const speakWithBrowserFallback = (messageId: string, speakText: string, sessionId: number) => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const voices = window.speechSynthesis.getVoices();
-      const naturalVoice =
-        voices.find((v) => /aria/i.test(v.name) && /^en/i.test(v.lang)) ||
-        voices.find((v) => /neerja|jenny|female|zira|samantha|victoria|karen|moira|tessa/i.test(v.name) && /natural|online|google/i.test(v.name) && /^en/i.test(v.lang)) ||
-        voices.find((v) => /natural|online|google/i.test(v.name) && /^en/i.test(v.lang)) ||
-        voices.find((v) => /^en/i.test(v.lang));
-      // Chunk browser speech into ~220-char segments to avoid Chrome's 15s speechSynthesis cutoff
-      const segments = splitSpeechChunks(speakText, 220, 220);
-      const speakSegment = (idx: number) => {
-        if (ttsSessionRef.current !== sessionId || idx >= segments.length) {
-          if (ttsSessionRef.current === sessionId) setPlayingId(null);
-          return;
-        }
-        const utterance = new SpeechSynthesisUtterance(segments[idx]);
-        if (naturalVoice) utterance.voice = naturalVoice;
-        utterance.volume = 1.0;
-        utterance.rate = 0.95;
-        utterance.pitch = 1.0;
-        utterance.onend = () => speakSegment(idx + 1);
-        utterance.onerror = () => {
-          if (ttsSessionRef.current === sessionId) setPlayingId(null);
-        };
-        setPlayingId(messageId);
-        window.speechSynthesis.speak(utterance);
-      };
-      speakSegment(0);
-    } else {
-      setError('Text-to-speech is not supported in this browser.');
-    }
-  };
-
-  const toggleSpeech = async (item: Message) => {
-    if (playingId === item.id) {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      stopSpeech();
-      return;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    stopSpeech();
-
-    const cleanSpeechText = item.content
-      .replace(/\[(\d+)\]\([^)]+\)/g, '')
-      .replace(/https?:\/\/\S+/g, '')
-      .replace(/[*_`#>~-]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const speakText = cleanSpeechText || item.content.trim();
-    if (!speakText) return;
-
-    const sessionId = ++ttsSessionRef.current;
-
-    // Reuse or create the audio element synchronously inside the user click gesture
-    // so browsers never block playback after async network fetches.
-    const sharedAudio = audioRef.current ?? new Audio();
-    sharedAudio.volume = 1.0;
-    sharedAudio.muted = false;
-    audioRef.current = sharedAudio;
-
-    const playUrlsSequentially = (urls: string[], index: number) => {
-      if (ttsSessionRef.current !== sessionId || index >= urls.length) {
-        if (ttsSessionRef.current === sessionId) {
-          setPlayingId(null);
-        }
-        return;
-      }
-      sharedAudio.onended = () => playUrlsSequentially(urls, index + 1);
-      sharedAudio.onerror = () => {
-        if (ttsSessionRef.current === sessionId) {
-          speakWithBrowserFallback(item.id, speakText, sessionId);
-        }
-      };
-      sharedAudio.src = urls[index];
-      sharedAudio.load();
-      setPlayingId(item.id);
-      void sharedAudio.play().catch(() => {
-        if (ttsSessionRef.current === sessionId) {
-          speakWithBrowserFallback(item.id, speakText, sessionId);
-        }
-      });
-    };
-
-    const cachedUrls = ttsCacheRef.current.get(item.id);
-    if (cachedUrls && cachedUrls.length > 0) {
-      playUrlsSequentially(cachedUrls, 0);
-      return;
-    }
-
-    setTtsLoadingId(item.id);
-    try {
-      const chunks = splitSpeechChunks(speakText);
-      const firstUrl = await fetchTtsUrl(chunks[0]);
-      if (ttsSessionRef.current !== sessionId) {
-        URL.revokeObjectURL(firstUrl);
-        ttsObjectUrlsRef.current.delete(firstUrl);
-        return;
-      }
-      setTtsLoadingId(null);
-
-      // Play chunk 1 immediately while prefetching ONLY the next chunk sequentially (1-ahead)
-      const urls: string[] = [firstUrl];
-      const inflight = new Map<number, Promise<string>>();
-
-      const ensureChunk = (idx: number): Promise<string> => {
-        if (urls[idx]) return Promise.resolve(urls[idx]);
-        const existing = inflight.get(idx);
-        if (existing) return existing;
-        const p = fetchTtsUrl(chunks[idx]).then((u) => {
-          urls[idx] = u;
-          inflight.delete(idx);
-          return u;
-        });
-        inflight.set(idx, p);
-        return p;
-      };
-
-      const playWithPrefetch = async (idx: number) => {
-        if (ttsSessionRef.current !== sessionId) return;
-        // Prefetch the very next chunk in the background while current chunk plays
-        if (idx + 1 < chunks.length) {
-          void ensureChunk(idx + 1).catch(() => {});
-        }
-        sharedAudio.onended = async () => {
-          if (ttsSessionRef.current !== sessionId) return;
-          const nextIdx = idx + 1;
-          if (nextIdx >= chunks.length) {
-            ttsCacheRef.current.set(item.id, urls);
-            setPlayingId(null);
-            return;
-          }
-          try {
-            await ensureChunk(nextIdx);
-          } catch {
-            // Seamlessly finish remaining text via Tier-2 browser speech if a later Edge TTS chunk fails
-            if (ttsSessionRef.current === sessionId) {
-              speakWithBrowserFallback(item.id, chunks.slice(nextIdx).join(' '), sessionId);
-            }
-            return;
-          }
-          void playWithPrefetch(nextIdx);
-        };
-        sharedAudio.onerror = () => {
-          if (ttsSessionRef.current === sessionId) {
-            speakWithBrowserFallback(item.id, chunks.slice(idx).join(' '), sessionId);
-          }
-        };
-        sharedAudio.src = urls[idx];
-        sharedAudio.load();
-        setPlayingId(item.id);
-        await sharedAudio.play();
-      };
-
-      await playWithPrefetch(0);
-      return;
-    } catch {
-      // Tier 2 unlimited fallback: browser Web Speech API if Edge Neural TTS fails or playback is blocked
-    } finally {
-      setTtsLoadingId(null);
-    }
-
-    if (ttsSessionRef.current === sessionId) {
-      speakWithBrowserFallback(item.id, speakText, sessionId);
-    }
-  };
-
-  const stopSpeech = () => {
-    ttsSessionRef.current += 1;
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
-    setPlayingId(null);
-  };
-
   const handleModelChange = (newProvider: string, newModelId: string) => {
     setProvider(newProvider);
     setModel(newModelId);
   };
 
-  // Build ordered prompt->response turns for the live timeline scrubber
   const timelineTurns = useMemo<TimelineTurn[]>(() => {
     const turns: TimelineTurn[] = [];
     for (let i = 0; i < messages.length; i += 1) {
@@ -832,19 +503,18 @@ export function Chatbot() {
       if (msg.role !== 'user') continue;
       const next = messages[i + 1];
       const assistantMsg = next && next.role === 'assistant' ? next : null;
-      const cacheLabel =
-        assistantMsg?.cache_telemetry?.hit
-          ? `${assistantMsg.cache_telemetry.cache_source ?? 'Hit'} · ${assistantMsg.cache_telemetry.lookup_latency_ms}ms`
-          : assistantMsg?.cache_telemetry?.cache_type === 'fetch'
-            ? `Fetch · ${assistantMsg.cache_telemetry.cache_source ?? 'Live MCP'}`
-            : null;
+      const cacheLabel = assistantMsg?.cache_telemetry?.hit
+        ? `${assistantMsg.cache_telemetry.cache_source ?? 'Hit'} · ${assistantMsg.cache_telemetry.lookup_latency_ms}ms`
+        : assistantMsg?.cache_telemetry?.cache_type === 'fetch'
+          ? assistantMsg.cache_telemetry.cache_source?.toLowerCase().includes('search')
+            ? 'Search'
+            : 'Fetch'
+          : null;
       turns.push({
         id: msg.id,
         index: turns.length,
         prompt: msg.content,
-        responsePreview: assistantMsg
-          ? flattenMarkdownSnippet(assistantMsg.content || assistantMsg.status_text || '')
-          : '',
+        responsePreview: assistantMsg ? flattenMarkdownSnippet(assistantMsg.content || assistantMsg.status_text || '') : '',
         isStreaming: Boolean(sending && assistantMsg && !assistantMsg.content),
         modelId: assistantMsg?.model_id ?? msg.model_id ?? null,
         cacheLabel,
@@ -921,6 +591,17 @@ export function Chatbot() {
     [activeId],
   );
 
+  const handleToggleLike = useCallback((id: string, dir: 'up' | 'down') => {
+    setLikedMap((prev) => ({
+      ...prev,
+      [id]: prev[id] === dir ? undefined! : dir,
+    }));
+  }, []);
+
+  const handleToggleBookmark = useCallback((id: string) => {
+    setBookmarkedMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
   return (
     <div className="relative flex h-full w-full flex-1 overflow-hidden select-text bg-[var(--background)] text-[var(--foreground)] transition-colors duration-200">
       <ChatHistorySidebar
@@ -940,9 +621,7 @@ export function Chatbot() {
         onDeleteConversation={handleDeleteConversation}
       />
 
-      {/* MAIN CHAT AREA */}
       <section className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Minimalist Top Bar: Expand button (if collapsed) + New Chat Button on right */}
         <header className="flex shrink-0 items-center justify-between h-12 border-b border-[var(--border)] bg-[var(--card)]/70 px-4 backdrop-blur-md sm:px-6">
           <div className="flex items-center gap-2">
             {isSidebarCollapsed && (
@@ -960,7 +639,6 @@ export function Chatbot() {
             )}
           </div>
 
-          {/* "+ New chat" Button at Top Right */}
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -973,7 +651,6 @@ export function Chatbot() {
           </div>
         </header>
 
-        {/* Global Warning Banner */}
         {(error || (activeProvider && !activeProvider.configured)) && (
           <div
             role="alert"
@@ -985,11 +662,7 @@ export function Chatbot() {
                 {error ?? `The ${provider} provider is not configured. Ask an administrator to add its backend API key.`}
               </div>
               {error && (
-                <button
-                  type="button"
-                  onClick={() => setError(null)}
-                  className="font-semibold underline hover:text-white"
-                >
+                <button type="button" onClick={() => setError(null)} className="font-semibold underline hover:text-white">
                   Dismiss
                 </button>
               )}
@@ -997,210 +670,61 @@ export function Chatbot() {
           </div>
         )}
 
-        {/* MESSAGE STREAM + TIMELINE SCRUBBER */}
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <MessageTimelineScrubber
-            turns={timelineTurns}
-            activeIndex={activeTurnIndex}
-            onSelectTurn={scrollToTurn}
-          />
+          <MessageTimelineScrubber turns={timelineTurns} activeIndex={activeTurnIndex} onSelectTurn={scrollToTurn} />
           <div
             ref={streamScrollRef}
             onScroll={handleStreamScroll}
-            className="custom-scrollbar flex-1 overflow-y-auto px-4 py-3 sm:pl-14 sm:pr-8"
+            className="custom-scrollbar flex-1 overflow-y-auto px-4 py-4 sm:px-6"
           >
-          {(loading || (openingChat && !messages.length)) && (
-            <div className="flex h-full items-center justify-center text-sm text-[var(--muted-foreground)]">
-              <LoaderCircle className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-              {loading ? 'Connecting to workspace models…' : 'Opening conversation…'}
-            </div>
-          )}
-
-          {!loading && !openingChat && !messages.length && (
-            <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center text-center">
-              <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--card)] text-[var(--accent)] shadow-sm">
-                <Sparkles className="h-5 w-5" />
+            {(loading || (openingChat && !messages.length)) && (
+              <div className="flex h-full items-center justify-center text-sm text-[var(--muted-foreground)]">
+                <LoaderCircle className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
+                {loading ? 'Connecting to workspace models…' : 'Opening conversation…'}
               </div>
-              <h2 className="mt-3 text-xl font-semibold tracking-tight text-[var(--foreground)] sm:text-2xl">
-                What is on your mind?
-              </h2>
-            </div>
-          )}
+            )}
 
-          {messages.length > 0 && (
-          <div className="mx-auto max-w-3xl space-y-6 py-2">
-            {messages.map((item) => (
-              <div
-                key={item.id}
-                ref={(el) => {
-                  if (item.role === 'user') {
-                    turnRefs.current[item.id] = el;
-                  }
-                }}
-                className={`w-full space-y-4 scroll-mt-4 rounded-2xl transition-shadow duration-300 ${
-                  highlightedTurnId === item.id ? 'ring-2 ring-[var(--accent)]/40 ring-offset-4 ring-offset-transparent' : ''
-                }`}
-              >
-                {/* 1. USER MESSAGE */}
-                {item.role === 'user' && (
-                  <div className="flex items-start justify-end gap-2.5">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[var(--accent)] px-4 py-2.5 text-xs sm:text-[13px] leading-relaxed text-[var(--accent-foreground)] shadow-sm">
-                      <p className="whitespace-pre-wrap">{item.content}</p>
-                    </div>
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] border border-[var(--border)] text-[10px] font-semibold text-[var(--accent)]">
-                      U
-                    </div>
-                  </div>
-                )}
-
-                {/* 2. ASSISTANT RESPONSE */}
-                {item.role === 'assistant' && (
-                  <div className="flex flex-col items-start gap-2.5 max-w-full rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-5 shadow-xs">
-                    {/* Assistant Pill Tag & Cache Status Tag */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--muted)] px-3 py-1 text-[11px] font-medium text-[var(--foreground)]">
-                        <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                        <span>Assistant</span>
-                      </div>
-                      {item.switched_note && (
-                        <div className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300">
-                          <span>{item.switched_note}</span>
-                        </div>
-                      )}
-                      {item.cache_telemetry && item.cache_telemetry.hit && (
-                        <div className="inline-flex items-center gap-1 rounded-full bg-[var(--hit-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--hit-text)]">
-                          <Zap className="h-3 w-3" />
-                          <span>
-                            {item.cache_telemetry.cache_source ?? 'Hit'} · {item.cache_telemetry.lookup_latency_ms}ms
-                          </span>
-                        </div>
-                      )}
-                      {item.cache_telemetry && !item.cache_telemetry.hit && item.cache_telemetry.cache_type === 'fetch' && (
-                        <div
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          style={{ backgroundColor: 'rgba(14, 165, 233, 0.14)', color: '#0284c7' }}
-                        >
-                          <Globe className="h-3 w-3" />
-                          <span>FETCH · {item.cache_telemetry.cache_source ?? 'Live MCP'}</span>
-                        </div>
-                      )}
-                      {item.cache_telemetry?.effective_response_language && (
-                        <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]">
-                          <span>{item.cache_telemetry.effective_response_language}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Markdown Body */}
-                    <div className="w-full text-xs sm:text-[13px] leading-relaxed text-[var(--foreground)] break-words [&_a]:text-[var(--accent)] [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-[var(--code-bg)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-xs [&_code]:text-[var(--code-text)] [&_h1]:my-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-[var(--foreground)] [&_h2]:my-2.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--foreground)] [&_li]:ml-5 [&_li]:list-disc [&_ol_li]:list-decimal [&_p]:mb-2.5 [&_p:last-child]:mb-0 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--border)] [&_pre]:bg-[var(--code-bg)] [&_pre]:p-3.5 [&_pre]:text-[var(--code-text)] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-3 [&_td]:border [&_td]:border-[var(--border)] [&_td]:px-2.5 [&_td]:py-1 [&_th]:border [&_th]:border-[var(--border)] [&_th]:bg-[var(--muted)] [&_th]:px-2.5 [&_th]:py-1 [&_ul]:my-2.5">
-                      {item.content ? (
-                        <MarkdownBody content={item.content} />
-                      ) : sending ? (
-                        <ResponseLoadingBar
-                          statusText={item.status_text}
-                          elapsedMs={elapsedMs}
-                          expectedMs={modelAvgLatencyMs[model]}
-                        />
-                      ) : null}
-                    </div>
-
-                    {/* Action Bar (Copy, Like, Dislike, Bookmark, TTS) */}
-                    {item.content && !item.is_error && (
-                      <div className="flex items-center gap-1 pt-1 text-[var(--muted-foreground)]">
-                        {/* Copy */}
-                        <button
-                          type="button"
-                          onClick={() => void copyMessage(item)}
-                          title="Copy text"
-                          className="rounded-lg p-1.5 transition hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
-                        >
-                          {copiedId === item.id ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-
-                        {/* Thumbs Up (Like) */}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLikedMap((prev) => ({
-                              ...prev,
-                              [item.id]: prev[item.id] === 'up' ? undefined! : 'up',
-                            }))
-                          }
-                          title="Good response"
-                          className={`rounded-lg p-1.5 transition hover:bg-[var(--muted)] ${
-                            likedMap[item.id] === 'up' ? 'text-[var(--accent)]' : 'hover:text-[var(--foreground)]'
-                          }`}
-                        >
-                          <ThumbsUp className="h-3.5 w-3.5" />
-                        </button>
-
-                        {/* Thumbs Down (Dislike) */}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLikedMap((prev) => ({
-                              ...prev,
-                              [item.id]: prev[item.id] === 'down' ? undefined! : 'down',
-                            }))
-                          }
-                          title="Bad response"
-                          className={`rounded-lg p-1.5 transition hover:bg-[var(--muted)] ${
-                            likedMap[item.id] === 'down' ? 'text-rose-500' : 'hover:text-[var(--foreground)]'
-                          }`}
-                        >
-                          <ThumbsDown className="h-3.5 w-3.5" />
-                        </button>
-
-                        {/* Bookmark */}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBookmarkedMap((prev) => ({
-                              ...prev,
-                              [item.id]: !prev[item.id],
-                            }))
-                          }
-                          title="Save response"
-                          className={`rounded-lg p-1.5 transition hover:bg-[var(--muted)] ${
-                            bookmarkedMap[item.id] ? 'text-amber-500 fill-amber-500' : 'hover:text-[var(--foreground)]'
-                          }`}
-                        >
-                          <Bookmark className={`h-3.5 w-3.5 ${bookmarkedMap[item.id] ? 'fill-current' : ''}`} />
-                        </button>
-
-                        {/* Read Aloud TTS */}
-                        <button
-                          type="button"
-                          disabled={ttsLoadingId === item.id}
-                          onClick={() => void toggleSpeech(item)}
-                          title={playingId === item.id ? 'Stop audio' : 'Read aloud'}
-                          className="rounded-lg p-1.5 transition hover:bg-[var(--muted)] hover:text-[var(--foreground)] disabled:opacity-50"
-                        >
-                          {ttsLoadingId === item.id ? (
-                            <LoaderCircle className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                          ) : playingId === item.id ? (
-                            <Pause className="h-3.5 w-3.5 text-[var(--accent)]" />
-                          ) : (
-                            <Volume2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+            {!loading && !openingChat && !messages.length && (
+              <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center text-center">
+                <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--card)] text-[var(--accent)] shadow-sm">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <h2 className="mt-3 text-xl font-semibold tracking-tight text-[var(--foreground)] sm:text-2xl">
+                  What is on your mind?
+                </h2>
               </div>
-            ))}
-            <div ref={bottomRef} />
-          </div>
-          )}
+            )}
+
+            {messages.length > 0 && (
+              <div className="mx-auto max-w-3xl w-full space-y-4 py-2">
+                {messages.map((item) => (
+                  <MessageBubble
+                    key={item.id}
+                    item={item}
+                    highlighted={highlightedTurnId === item.id}
+                    sending={sending}
+                    elapsedMs={elapsedMs}
+                    expectedMs={modelAvgLatencyMs[model]}
+                    copied={copiedId === item.id}
+                    liked={likedMap[item.id]}
+                    bookmarked={Boolean(bookmarkedMap[item.id])}
+                    ttsLoading={ttsLoadingId === item.id}
+                    playing={playingId === item.id}
+                    onCopy={(m) => void copyMessage(m)}
+                    onToggleLike={handleToggleLike}
+                    onToggleBookmark={handleToggleBookmark}
+                    onToggleSpeech={(m) => void toggleSpeech(m)}
+                    registerTurnRef={(el) => {
+                      if (item.role === 'user') turnRefs.current[item.id] = el;
+                    }}
+                  />
+                ))}
+                <div ref={bottomRef} />
+              </div>
+            )}
           </div>
         </div>
 
-        {/* BOTTOM CHAT COMPOSER: Matching Floating Glass Panel from Screenshot */}
         <div className="shrink-0 pt-1">
           <AIChatInput
             providers={providers}

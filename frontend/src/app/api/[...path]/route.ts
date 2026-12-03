@@ -41,34 +41,56 @@ async function handleProxy(request: NextRequest, { path }: { path: string[] }) {
     headers.delete('transfer-encoding');
   }
 
-  try {
-    const backendResponse = await fetch(targetUrl, {
-      method: request.method,
-      headers,
-      body,
-      redirect: 'manual',
-    });
+  const isChatStream = subPath.includes('chat/completions');
+  const retryDelaysMs = isChatStream ? [] : [2500, 4000];
+  let backendResponse: Response | null = null;
+  let lastError: unknown = null;
 
-    const responseHeaders = new Headers(backendResponse.headers);
-    if (typeof backendResponse.headers.getSetCookie === 'function') {
-      const cookies = backendResponse.headers.getSetCookie();
-      if (cookies.length > 0) {
-        responseHeaders.delete('set-cookie');
-        for (const cookie of cookies) {
-          responseHeaders.append('set-cookie', cookie);
-        }
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    try {
+      const res = await fetch(targetUrl, {
+        method: request.method,
+        headers,
+        body,
+        redirect: 'manual',
+      });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retryDelaysMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+        continue;
+      }
+      backendResponse = res;
+      break;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retryDelaysMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+        continue;
       }
     }
+  }
 
-    return new NextResponse(backendResponse.body, {
-      status: backendResponse.status,
-      statusText: backendResponse.statusText,
-      headers: responseHeaders,
-    });
-  } catch {
+  if (!backendResponse) {
+    void lastError;
     return NextResponse.json(
-      { detail: 'The backend API is unavailable. Start the backend services and verify GET /api/v1/health, then retry.' },
-      { status: 502 }
+      { detail: 'The server is waking up — please wait a few seconds and try again.' },
+      { status: 503 }
     );
   }
+
+  const responseHeaders = new Headers(backendResponse.headers);
+  if (typeof backendResponse.headers.getSetCookie === 'function') {
+    const cookies = backendResponse.headers.getSetCookie();
+    if (cookies.length > 0) {
+      responseHeaders.delete('set-cookie');
+      for (const cookie of cookies) {
+        responseHeaders.append('set-cookie', cookie);
+      }
+    }
+  }
+
+  return new NextResponse(backendResponse.body, {
+    status: backendResponse.status,
+    statusText: backendResponse.statusText,
+    headers: responseHeaders,
+  });
 }

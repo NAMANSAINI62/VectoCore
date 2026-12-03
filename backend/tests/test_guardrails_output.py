@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.endpoints import chatbot as chatbot_endpoint
 from app.chatbot import graph as chatbot_graph
+from app.chatbot.nodes import generate as generate_node, prompt as prompt_node, validate as validate_node
 from app.database.base import Base
 from app.guardrails.config.settings import GuardrailsSettings
 from app.guardrails.content_safety import ContentSafetyDetector
@@ -165,11 +166,10 @@ def test_blocked_output_in_graph_never_reaches_cache_and_saves_status_blocked(
 
         svc = _make_step5_service(output_mode="enforce", pii_mode="enforce")
         canary = svc.get_runtime_canary()
-        monkeypatch.setattr(chatbot_graph, "get_guardrails_service", lambda: svc)
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
-        monkeypatch.setattr(
-            chatbot_graph,
-            "get_chat_model",
+        monkeypatch.setattr(generate_node, "get_guardrails_service", lambda: svc)
+        monkeypatch.setattr(prompt_node, "get_guardrails_service", lambda: svc)
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(generate_node, "get_chat_model",
             lambda *_a, **_kw: RunnableLambda(lambda _p: AIMessage(content=f"Leaked: {canary}")),
         )
 

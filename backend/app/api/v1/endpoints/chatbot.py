@@ -26,6 +26,11 @@ from app.llm.registry import available_models, is_valid_model_pair, provider_opt
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.user import User
 from app.services.cache_engine import SemanticCacheEngine
+from app.services.memory_service import (
+    delete_cached_summary,
+    is_stm_eligible,
+    refresh_rolling_summary_background,
+)
 from app.schemas.chatbot import (
     AudioTranscribeResponse,
     ChatCompletionRequest,
@@ -165,7 +170,16 @@ async def get_providers(_: User = Depends(get_current_user)) -> list[ProviderRes
 
 @router.get("/models", response_model=list[ModelResponse])
 async def get_models(_: User = Depends(get_current_user)) -> list[ModelResponse]:
-    return [ModelResponse(id=item.id, name=item.name, provider=item.provider, tier=item.tier) for item in available_models()]
+    return [
+        ModelResponse(
+            id=item.id,
+            name=item.name,
+            provider=item.provider,
+            tier=item.tier,
+            supports_memory=item.supports_short_term_memory,
+        )
+        for item in available_models()
+    ]
 
 
 @router.post("/conversations", response_model=ConversationResponse, status_code=status.HTTP_201_CREATED)
@@ -252,6 +266,7 @@ async def delete_conversation(
     conversation = await _owned_conversation(db, user, conversation_id)
     await db.delete(conversation)
     await db.commit()
+    await delete_cached_summary(conversation.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -391,6 +406,7 @@ async def chat_completion(
                             "message": effective_message,
                             "provider": payload.provider,
                             "model": payload.model,
+                            "memory_enabled": payload.memory_enabled,
                         },
                         stream_mode=["custom", "values"],
                     ):
@@ -410,6 +426,19 @@ async def chat_completion(
             usage = final_state.get("usage", {})
             if isinstance(usage, dict):
                 yield _sse("usage", usage)
+            active_prov = str(final_state.get("active_provider") or payload.provider)
+            active_mod = str(final_state.get("active_model") or payload.model)
+            if (
+                not bool(final_state.get("output_blocked", False))
+                and is_stm_eligible(active_prov, payload.memory_enabled)
+            ):
+                asyncio.create_task(
+                    refresh_rolling_summary_background(
+                        conversation_id,
+                        user_id,
+                        active_model=active_mod,
+                    )
+                )
             yield _sse(
                 "response.complete",
                 {

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from nemoguardrails.rails.llm.options import RailStatus, RailsResult
 from app.api.v1.endpoints import chatbot as chatbot_endpoint
 from app.chatbot import graph as chatbot_graph
+from app.chatbot.nodes import generate as generate_node, validate as validate_node
 from app.database.base import Base
 from app.guardrails.config.settings import GuardrailsSettings
 from app.guardrails.content_safety import ContentSafetyDetector
@@ -195,10 +196,8 @@ def test_benign_english_hindi_hinglish_pass_through_chat_completions(monkeypatch
         monkeypatch.setattr(chatbot_endpoint, "get_guardrails_service", lambda: service)
         monkeypatch.setattr(chatbot_endpoint, "validate_provider_model", lambda *_: None)
         monkeypatch.setattr(chatbot_endpoint, "async_session_factory", session_factory)
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
-        monkeypatch.setattr(
-            chatbot_graph,
-            "get_chat_model",
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(generate_node, "get_chat_model",
             lambda *_a, **_kw: RunnableLambda(lambda _p: AIMessage(content="Clean assistant reply.")),
         )
 
@@ -371,10 +370,8 @@ def test_attack_in_shadow_mode_is_logged_but_allowed_through(monkeypatch: pytest
         monkeypatch.setattr(chatbot_endpoint, "get_guardrails_service", lambda: service)
         monkeypatch.setattr(chatbot_endpoint, "validate_provider_model", lambda *_: None)
         monkeypatch.setattr(chatbot_endpoint, "async_session_factory", session_factory)
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
-        monkeypatch.setattr(
-            chatbot_graph,
-            "get_chat_model",
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(generate_node, "get_chat_model",
             lambda *_a, **_kw: RunnableLambda(lambda _p: AIMessage(content="Allowed in shadow mode.")),
         )
 
@@ -434,7 +431,7 @@ def test_redact_policy_redacts_aadhaar_card_and_keys_before_llm_cache_and_db(
         monkeypatch.setattr(chatbot_endpoint, "get_guardrails_service", lambda: service)
         monkeypatch.setattr(chatbot_endpoint, "validate_provider_model", lambda *_: None)
         monkeypatch.setattr(chatbot_endpoint, "async_session_factory", session_factory)
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
 
         llm_received_prompts: list[str] = []
 
@@ -442,9 +439,7 @@ def test_redact_policy_redacts_aadhaar_card_and_keys_before_llm_cache_and_db(
             llm_received_prompts.append(str(prompt_val))
             return AIMessage(content="Processed your redacted request safely.")
 
-        monkeypatch.setattr(
-            chatbot_graph,
-            "get_chat_model",
+        monkeypatch.setattr(generate_node, "get_chat_model",
             lambda *_a, **_kw: RunnableLambda(_capture_llm),
         )
 

@@ -97,6 +97,34 @@ class Settings(BaseSettings):
         "http://127.0.0.1:4317",
     ]
 
+    # Short-Term Memory (Option B: Pragmatic Hybrid — active across all chat providers; helper chain on Gemini & NVIDIA)
+    STM_ENABLED: bool = True
+    STM_SUPPORTED_PROVIDERS: str = "gemini,nvidia,groq,cohere,openrouter"
+    STM_HELPER_MODELS: str = (
+        "gemini::gemini-3.5-flash-lite,"
+        "gemini::gemini-3.1-flash-lite,"
+        "gemini::gemini-3.1-flash-lite-preview,"
+        "nvidia::nvidia/nemotron-3.5-bolt-e4b"
+    )
+    STM_WINDOW_MESSAGES: int = 24
+    STM_WINDOW_MAX_TOKENS: int = 26000
+    STM_MAX_TOKENS_PER_LATEST_TURN: int = 6000
+    STM_MAX_TOKENS_PER_OLDER_ASSISTANT_MSG: int = 2500
+    STM_MAX_TOKENS_PER_USER_MSG: int = 1200
+    STM_SUMMARY_TRIGGER_MESSAGES: int = 26
+    STM_SUMMARY_UPDATE_STEP: int = 4
+    STM_SUMMARY_MAX_TOKENS: int = 6000
+    STM_REWRITE_MAX_INPUT_TOKENS: int = 5000
+    STM_REWRITE_MAX_OUTPUT_TOKENS: int = 200
+    STM_REWRITE_TIMEOUT_SEC: float = 4.0
+    STM_REDIS_TTL_SECONDS: int = 86400
+
+    # LangSmith Observability & Tracing (optional — enabled when LANGSMITH_TRACING=true + API key set)
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: str = ""
+    LANGSMITH_PROJECT: str = "vectocore-prod"
+    LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
+
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: Any) -> Any:

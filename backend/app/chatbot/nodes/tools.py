@@ -1,0 +1,205 @@
+"""Autonomous MCP tool routing and allowlisted tool execution node."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import logging
+import re
+from typing import Any
+from urllib.parse import urlparse
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.config import get_stream_writer
+from pydantic import BaseModel, Field
+
+from app.chatbot.prompts import (
+    TOOL_ROUTING_PROMPT_TEMPLATE,
+    WEB_RESEARCH_AGENT_PROMPT,
+    WEBSITE_RESEARCH_AGENT_PROMPT,
+)
+from app.chatbot.state import ChatState
+from app.guardrails.service import get_guardrails_service
+from app.guardrails.tools import MAX_TOOL_CALLS_PER_REQUEST, execute_tool
+from app.llm.registry import get_chat_model, get_memory_helper_candidates, get_quota_router
+from app.services.token_service import count_tokens
+
+logger = logging.getLogger(__name__)
+
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+
+class ToolRoutingDecision(BaseModel):
+    use_web_search: bool = Field(
+        default=False,
+        description=(
+            "True ONLY when the user genuinely needs external, real-time, or verifiable web data "
+            "(e.g. live news, prices, weather, sports scores, official docs/resources research). "
+            "MUST be False when the user asks about their own project, prior conversation turns, "
+            "personal configuration (e.g. 'my current TTL', 'our rate limit'), or general coding concepts."
+        ),
+    )
+    search_query: str = Field(
+        default="",
+        description="Focused web search query (<= 12 words) if use_web_search is True; empty string otherwise.",
+    )
+
+
+def _detect_live_tool_calls(message: str) -> list[dict[str, Any]]:
+    """Fast deterministic check for explicit URLs only (zero brittle keyword regexes)."""
+    from app.mcp.config import get_mcp_settings
+
+    if not get_mcp_settings().MCP_ENABLED:
+        return []
+    msg = message or ""
+    urls = [u.rstrip(".,;:!?)]}") for u in _URL_RE.findall(msg)]
+    urls = [u for u in urls if u]
+    if urls:
+        return [{"name": "fetch__get_page", "args": {"url": u}} for u in urls[:MAX_TOOL_CALLS_PER_REQUEST]]
+    return []
+
+
+async def decide_live_tool_calls(
+    message: str,
+    *,
+    history: list[Any] | None = None,
+    summary_block: str = "",
+    active_model: str | None = None,
+) -> list[dict[str, Any]]:
+    """Autonomously decide whether a prompt requires live MCP web search using structured LLM output."""
+    from app.mcp.config import get_mcp_settings
+
+    if not get_mcp_settings().MCP_ENABLED:
+        return []
+
+    url_calls = _detect_live_tool_calls(message)
+    if url_calls:
+        return url_calls
+
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        return []
+
+    candidates = get_memory_helper_candidates(exclude_model=active_model, estimated_tokens=800)
+    if not candidates:
+        return []
+
+    recent_snippet = ""
+    if history:
+        tail = history[-4:]
+        lines = []
+        for m in tail:
+            role = "User" if isinstance(m, HumanMessage) else "Assistant"
+            lines.append(f"{role}: {str(getattr(m, 'content', ''))[:240]}")
+        recent_snippet = "\n".join(lines)
+
+    router_prompt = TOOL_ROUTING_PROMPT_TEMPLATE.format(
+        summary_section=f"Conversation summary:\n{summary_block[:600]}\n\n" if summary_block else "",
+        recent_section=f"Recent turns:\n{recent_snippet}\n\n" if recent_snippet else "",
+        message=clean_msg[:600],
+    )
+
+    router = get_quota_router()
+    for prov, mod in candidates[:2]:
+        try:
+            llm = get_chat_model(prov, mod, streaming=False)
+            structured_llm = llm.with_structured_output(ToolRoutingDecision)
+            router.record_request(prov, mod)
+            decision = await asyncio.wait_for(
+                structured_llm.ainvoke([HumanMessage(content=router_prompt)]),
+                timeout=3.5,
+            )
+            router.record_tokens(prov, mod, count_tokens(router_prompt) + 60)
+            if getattr(decision, "use_web_search", False):
+                query = (getattr(decision, "search_query", "") or clean_msg).strip()[:200]
+                return [{"name": "search__web_search", "args": {"query": query}}]
+            return []
+        except Exception as exc:
+            logger.debug("Autonomous tool routing skipped on %s:%s (%s)", prov, mod, type(exc).__name__)
+    return []
+
+
+async def tools_stage(state: ChatState) -> dict[str, Any]:
+    """Execute allowlisted MCP/tool calls before generate_response for ALL models."""
+    tool_calls = list(state.get("tool_calls") or [])
+    if not tool_calls:
+        tool_calls = _detect_live_tool_calls(state.get("cache_lookup_query") or state.get("message", ""))
+    if not tool_calls:
+        return {}
+    svc = get_guardrails_service()
+    writer = get_stream_writer()
+    results: list[str] = []
+    has_search_call = any(str(c.get("name", "")) == "search__web_search" for c in tool_calls)
+    for call in tool_calls[:MAX_TOOL_CALLS_PER_REQUEST]:
+        name = str(call.get("name", ""))
+        args = call.get("args") or {}
+        if name == "fetch__get_page":
+            writer({"event": "status.update", "data": {"status": "Reading page..."}})
+        elif name == "search__web_search":
+            writer({"event": "status.update", "data": {"status": "Searching the web..."}})
+        else:
+            writer({"event": "status.update", "data": {"status": f"Running {name}..."}})
+        try:
+            out = await execute_tool(
+                name,
+                args,
+                owner_id=state["user_id"],
+                db=state.get("db"),
+                injection_detector=svc.injection_detector,
+                secret_detector=svc.secret_scanner_detector,
+            )
+            results.append(f"[{name}]: {out}")
+
+            # Auto-enrich sparse JS-SPA URL fetches (< 700 chars) with multi-source web search
+            if (
+                name == "fetch__get_page"
+                and not has_search_call
+                and "[TOOL OUTPUT BLOCKED" not in out
+                and len(out.strip()) < 700
+                and args.get("url")
+            ):
+                host = urlparse(str(args["url"])).netloc.replace("www.", "").strip()
+                if host:
+                    has_search_call = True
+                    writer({"event": "status.update", "data": {"status": "Searching for additional details..."}})
+                    try:
+                        enrich_out = await execute_tool(
+                            "search__web_search",
+                            {"query": f"{host} overview features details"},
+                            owner_id=state["user_id"],
+                            db=state.get("db"),
+                            injection_detector=svc.injection_detector,
+                            secret_detector=svc.secret_scanner_detector,
+                        )
+                        if enrich_out and "[TOOL OUTPUT BLOCKED" not in enrich_out:
+                            results.append(f"[search__web_search]: {enrich_out}")
+                    except Exception:
+                        pass
+        except Exception as exc:
+            err_detail = re.sub(r"\s+", " ", str(exc)).strip()[:160]
+            target_info = f" for {args.get('url')}" if args.get("url") else ""
+            results.append(
+                f"[{name} unavailable{target_info}]: {type(exc).__name__}"
+                + (f": {err_detail}" if err_detail else "")
+            )
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    used_fetch = any(str(c.get("name", "")) == "fetch__get_page" for c in tool_calls)
+    active_tool_prompt = WEBSITE_RESEARCH_AGENT_PROMPT if used_fetch else WEB_RESEARCH_AGENT_PROMPT
+    source_hint = (
+        "Note: Results labeled `[fetch__get_page]` are SITE sources ([S#-SITE]); "
+        "results labeled `[search__web_search]` are WEB sources ([S#-WEB])."
+        if used_fetch
+        else "Note: Cite every retrieved source cleanly as [S#] mapped to your Source Ledger."
+    )
+    history = list(state.get("history", []))
+    history.append(
+        SystemMessage(
+            content=(
+                f"{active_tool_prompt}\n\n"
+                f"[LIVE MCP TOOL RESULTS — ALREADY RETRIEVED FOR YOU | Current Time: {now_utc}]\n"
+                f"{source_hint}\n\n"
+                + "\n".join(results)
+            )
+        )
+    )
+    return {"history": history, "skip_cache": True}

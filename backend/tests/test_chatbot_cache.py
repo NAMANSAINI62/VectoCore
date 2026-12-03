@@ -15,6 +15,7 @@ from app.models.user import User
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.cache import CacheEntry, CacheTelemetry
 from app.chatbot import graph as chatbot_graph
+from app.chatbot.nodes import generate as generate_node, validate as validate_node
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
@@ -54,8 +55,8 @@ def test_chatbot_multilingual_semantic_cache_integration(monkeypatch: pytest.Mon
             llm_called_count += 1
             return AIMessage(content="Python is a powerful high-level programming language.")
 
-        monkeypatch.setattr(chatbot_graph, "validate_provider_model", lambda *_: None)
-        monkeypatch.setattr(chatbot_graph, "get_chat_model", lambda *_args, **_kwargs: RunnableLambda(mock_llm_stream))
+        monkeypatch.setattr(validate_node, "validate_provider_model", lambda *_: None)
+        monkeypatch.setattr(generate_node, "get_chat_model", lambda *_args, **_kwargs: RunnableLambda(mock_llm_stream))
 
         try:
             # -----------------------------------------------------------------

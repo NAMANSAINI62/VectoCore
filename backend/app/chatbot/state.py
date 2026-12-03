@@ -29,8 +29,18 @@ class ChatState(TypedDict, total=False):
     latency_ms: int
     is_cached: bool
     skip_cache: bool
+    used_live_mcp: bool
+    cache_writable: bool
     fetch_reason: str | None
     cache_lookup: Any
+    memory_enabled: bool
+    memory_active: bool
+    memory_summary_block: str
+    memory_tokens: int
+    memory_window_count: int
+    memory_note: str | None
+    cache_lookup_query: str
+    rewritten_query: str | None
     conversation_language_preference: str | None
     input_language: str
     effective_response_language: str

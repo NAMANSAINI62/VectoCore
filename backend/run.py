@@ -1,8 +1,15 @@
 """Runner for VectoCore Semantic Cache Engine backend."""
 
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+# Auto-switch to the project virtualenv on local Windows dev if launched with global Python
+if sys.platform == "win32" and sys.prefix == sys.base_prefix:
+    _local_venv_python = Path(r"D:\venvs\caching_app\Scripts\python.exe")
+    if _local_venv_python.is_file():
+        raise SystemExit(subprocess.call([str(_local_venv_python), *sys.argv]))
 
 # Ensure backend directory is on sys.path
 backend_dir = Path(__file__).resolve().parent

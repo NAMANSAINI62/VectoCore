@@ -18,6 +18,9 @@ export type Message = {
     similarity_score?: number;
     lookup_latency_ms: number;
     saved_tokens?: number;
+    memory_used?: boolean;
+    memory_window_messages?: number;
+    memory_tokens?: number;
   };
 };
 
@@ -44,7 +47,13 @@ async function readError(response: Response) {
 }
 
 export async function consumeChatStream(
-  payload: { conversation_id: string | null; message: string; provider: string; model: string },
+  payload: {
+    conversation_id: string | null;
+    message: string;
+    provider: string;
+    model: string;
+    memory_enabled?: boolean;
+  },
   signal: AbortSignal,
   onEvent: (event: ServerEvent) => void,
 ) {
