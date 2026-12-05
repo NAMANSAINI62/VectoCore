@@ -5,7 +5,7 @@ import {
   AlertTriangle,
   LoaderCircle,
   MessageSquarePlus,
-  PanelLeftOpen,
+  PanelLeft,
   Sparkles,
 } from 'lucide-react';
 import { useDispatch } from 'react-redux';
@@ -82,11 +82,97 @@ export function Chatbot() {
   const [bookmarkedMap, setBookmarkedMap] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const SIDEBAR_DEFAULT_WIDTH = 280;
+  const SIDEBAR_MIN_WIDTH = 210;
+  const SIDEBAR_MAX_WIDTH = 420;
+  const SIDEBAR_COLLAPSE_SNAP_PX = 130;
+  const SIDEBAR_STORAGE_KEY = 'vectocore_sidebar_width';
+
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const sidebarContainerRef = useRef<HTMLDivElement>(null);
+  const lastExpandedWidthRef = useRef<number>(SIDEBAR_DEFAULT_WIDTH);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+    if (typeof window === 'undefined') return;
+    if (window.innerWidth < 768) {
       setIsSidebarCollapsed(true);
+    }
+    try {
+      const saved = Number(window.localStorage.getItem(SIDEBAR_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_WIDTH && saved <= SIDEBAR_MAX_WIDTH) {
+        setSidebarWidth(saved);
+        lastExpandedWidthRef.current = saved;
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, []);
+
+  // Keyboard toggle shortcut (Ctrl+B / Cmd+B) matching desktop sidebar ergonomics
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setIsSidebarCollapsed((prev) => {
+          if (prev) {
+            setSidebarWidth(lastExpandedWidthRef.current);
+          }
+          return !prev;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleStartSidebarResize = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsResizingSidebar(true);
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const containerLeft = sidebarContainerRef.current?.getBoundingClientRect().left ?? 0;
+      const rawWidth = moveEvt.clientX - containerLeft;
+      if (rawWidth < SIDEBAR_COLLAPSE_SNAP_PX) {
+        setIsSidebarCollapsed(true);
+        return;
+      }
+      const clamped = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(rawWidth)));
+      setIsSidebarCollapsed(false);
+      setSidebarWidth(clamped);
+      lastExpandedWidthRef.current = clamped;
+    };
+
+    const onMouseUp = () => {
+      setIsResizingSidebar(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(lastExpandedWidthRef.current));
+      } catch {
+        // Ignore storage write restrictions
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }, []);
+
+  const handleResetSidebarWidth = useCallback(() => {
+    setIsSidebarCollapsed(false);
+    setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    lastExpandedWidthRef.current = SIDEBAR_DEFAULT_WIDTH;
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+    } catch {
+      // Ignore storage write restrictions
     }
   }, []);
 
@@ -603,13 +689,20 @@ export function Chatbot() {
   }, []);
 
   return (
-    <div className="relative flex h-full w-full flex-1 overflow-hidden select-text bg-[var(--background)] text-[var(--foreground)] transition-colors duration-200">
+    <div
+      ref={sidebarContainerRef}
+      className="relative flex h-full w-full flex-1 overflow-hidden select-text bg-[var(--background)] text-[var(--foreground)] transition-colors duration-200"
+    >
       <ChatHistorySidebar
         conversations={conversations}
         activeId={activeId}
         currentCounterNumber={currentCounterNumber}
         totalCount={totalCount}
         isCollapsed={isSidebarCollapsed}
+        sidebarWidth={sidebarWidth}
+        isResizing={isResizingSidebar}
+        onStartResize={handleStartSidebarResize}
+        onResetWidth={handleResetSidebarWidth}
         onCollapse={handleCollapseSidebar}
         onOpenConversation={handleOpenConversation}
         editingId={editingId}
@@ -622,20 +715,50 @@ export function Chatbot() {
       />
 
       <section className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center justify-between h-12 border-b border-[var(--border)] bg-[var(--card)]/70 px-4 backdrop-blur-md sm:px-6">
+        {/* Collapsed left-edge drag handle so dragging outward smoothly re-opens the sidebar */}
+        {isSidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Drag to open sidebar"
+            title="Drag right to open sidebar"
+            onMouseDown={handleStartSidebarResize}
+            onDoubleClick={handleResetSidebarWidth}
+            className="group/reopen absolute top-0 left-0 z-30 flex h-full w-2.5 cursor-col-resize items-center justify-start select-none"
+          >
+            <div
+              className={`h-full w-[2px] transition-colors duration-150 ${
+                isResizingSidebar
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent group-hover/reopen:bg-[var(--accent)]/60'
+              }`}
+            />
+          </div>
+        )}
+
+        <header className="flex shrink-0 items-center justify-between h-12 border-b border-[var(--border)] bg-[var(--card)]/70 px-3 backdrop-blur-md sm:px-5">
           <div className="flex items-center gap-2">
             {isSidebarCollapsed && (
-              <button
-                type="button"
-                onClick={() => setIsSidebarCollapsed(false)}
-                title="Open history sidebar"
-                className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--muted)] shadow-xs"
-              >
-                <PanelLeftOpen className="h-4 w-4 text-[var(--accent)]" />
-                <span>
-                  {currentCounterNumber} of {totalCount}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarWidth(lastExpandedWidthRef.current);
+                    setIsSidebarCollapsed(false);
+                  }}
+                  title="Show sidebar (Ctrl+B)"
+                  aria-label="Show sidebar"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] active:scale-95"
+                >
+                  <PanelLeft className="h-4 w-4" />
+                </button>
+                <div className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                  <span className="flex h-6 min-w-[24px] px-1.5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold text-[var(--foreground)] tabular-nums">
+                    {currentCounterNumber}
+                  </span>
+                  <span className="font-medium">of {totalCount}</span>
+                </div>
+              </>
             )}
           </div>
 

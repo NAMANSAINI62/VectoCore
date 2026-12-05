@@ -6,7 +6,7 @@ import {
   Check,
   Clock,
   MessageSquare,
-  PanelLeftClose,
+  PanelLeft,
   Pencil,
   Search,
   Trash2,
@@ -34,6 +34,10 @@ export type ChatHistorySidebarProps = {
   currentCounterNumber: number;
   totalCount: number;
   isCollapsed: boolean;
+  sidebarWidth: number;
+  isResizing: boolean;
+  onStartResize: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onResetWidth: () => void;
   onCollapse: () => void;
   onOpenConversation: (id: string) => void;
   editingId: string | null;
@@ -86,6 +90,10 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
   currentCounterNumber,
   totalCount,
   isCollapsed,
+  sidebarWidth,
+  isResizing,
+  onStartResize,
+  onResetWidth,
   onCollapse,
   onOpenConversation,
   editingId,
@@ -124,11 +132,11 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
   }, []);
 
   useEffect(() => {
-    if (isCollapsed || editingId !== null) {
+    if (isCollapsed || isResizing || editingId !== null) {
       clearTimers();
       setIsVisible(false);
     }
-  }, [isCollapsed, editingId, clearTimers]);
+  }, [isCollapsed, isResizing, editingId, clearTimers]);
 
   useEffect(() => () => clearTimers(), [clearTimers]);
 
@@ -217,27 +225,35 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
     <>
       <aside
         ref={asideRef}
-        className={`relative z-10 flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)] transition-all duration-300 ease-in-out ${
-          isCollapsed ? 'w-0 overflow-hidden opacity-0 border-r-0' : 'w-72 opacity-100'
+        style={{
+          width: isCollapsed ? 0 : sidebarWidth,
+          transition: isResizing
+            ? 'none'
+            : 'width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease',
+        }}
+        className={`relative z-10 flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)] ${
+          isCollapsed ? 'overflow-hidden opacity-0 border-r-0 pointer-events-none' : 'opacity-100'
         }`}
       >
-        {/* Header: Counter + Collapse */}
-        <div className="flex h-12 items-center justify-between border-b border-[var(--border)] px-3.5">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 min-w-[28px] px-2 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--muted)] text-xs font-semibold text-[var(--foreground)]">
-              {currentCounterNumber}
-            </span>
-            <span className="text-xs text-[var(--muted-foreground)] font-medium">of {totalCount}</span>
+        {/* Header: Top-Left Sidebar Toggle (matching video UX) + Counter */}
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border)] px-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Hide sidebar (Ctrl+B)"
+              aria-label="Hide sidebar"
+              className="group/toggle relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] active:scale-95"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="flex h-6 min-w-[24px] px-1.5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold text-[var(--foreground)] tabular-nums">
+                {currentCounterNumber}
+              </span>
+              <span className="text-xs text-[var(--muted-foreground)] font-medium">of {totalCount}</span>
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onCollapse}
-            title="Collapse sidebar"
-            className="rounded-lg p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
         </div>
 
         {/* Compact Sidebar Search */}
@@ -364,17 +380,38 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border)] px-3.5 py-2.5 text-[11px] text-[var(--muted-foreground)]">
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+        <div className="flex items-center justify-between border-t border-[var(--border)] px-3.5 py-2.5 text-[11px] text-[var(--muted-foreground)] whitespace-nowrap overflow-hidden">
+          <span className="flex items-center gap-1.5 truncate">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
             Account sync enabled
           </span>
           {filterQuery && (
-            <span className="text-[10px] font-medium">
+            <span className="text-[10px] font-medium shrink-0 ml-2">
               {filteredConversations.length} match{filteredConversations.length === 1 ? '' : 'es'}
             </span>
           )}
         </div>
+
+        {/* Full-height Draggable Resize Handle (stretch 210..420px; drag past <130px snaps closed) */}
+        {!isCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            title="Drag to resize sidebar (drag far left to hide, double-click to reset)"
+            onMouseDown={onStartResize}
+            onDoubleClick={onResetWidth}
+            className="group/resize absolute top-0 -right-1.5 z-30 flex h-full w-3 cursor-col-resize items-center justify-center select-none"
+          >
+            <div
+              className={`h-full w-[2px] transition-colors duration-150 ${
+                isResizing
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent group-hover/resize:bg-[var(--accent)]/60'
+              }`}
+            />
+          </div>
+        )}
       </aside>
 
       {/* Shared Morphing Smart Hover Tooltip (single gliding container across sidebar rows) */}
