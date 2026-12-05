@@ -15,7 +15,18 @@
       "transport": "stdio",
       "command": "python",
       "args": ["-m", "app.mcp.servers.web_search_server"],
-      "allowed_env_vars": ["TAVILY_API_KEY"],
+      "allowed_env_vars": [
+        "TAVILY_API_KEY",
+        "EXA_API_KEY",
+        "SERPER_API_KEY",
+        "JINA_API_KEY",
+        "SEARCH_PROVIDER_ORDER",
+        "SEARCH_EXA_ENABLED",
+        "SEARCH_SERPER_ENABLED",
+        "SEARCH_JINA_ENABLED",
+        "SEARCH_DDG_ENABLED",
+        "SEARCH_EXHAUSTED_COOLDOWN_S"
+      ],
       "allowlisted_tools": ["web_search"],
       "timeout_sec": 25.0,
       "read_only": true

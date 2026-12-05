@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import time
 from typing import Any
 
 from langgraph.config import get_stream_writer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chatbot.nodes.tools import decide_live_tool_calls
+from app.chatbot.freshness import detect_target_period
+from app.chatbot.nodes.tools import decide_live_tool_calls, is_personal_or_project_query
 from app.chatbot.state import ChatState
 from app.guardrails.schemas import Decision
 from app.guardrails.service import get_guardrails_service
@@ -110,6 +112,26 @@ async def check_cache(state: ChatState) -> dict[str, Any]:
                 "cache_writable": False,
                 "tool_calls": live_calls,
                 "fetch_reason": f"Live MCP tool ({tool_names}) fetched real-time web data.",
+                "cache_lookup": None,
+                **base_lang_state,
+            }
+
+        # Condition 3 stale-cache guard: time-sensitive queries never hit or pollute the 48h semantic cache
+        if (
+            not is_personal_or_project_query(lookup_query)
+            and detect_target_period(lookup_query, datetime.now(timezone.utc).date()).is_time_sensitive
+        ):
+            _emit_cache_telemetry(
+                writer,
+                hit=False,
+                cache_type="miss",
+                cache_source="LLM API",
+                extra=mem_telemetry_extra,
+            )
+            return {
+                "is_cached": False,
+                "skip_cache": True,
+                "cache_writable": False,
                 "cache_lookup": None,
                 **base_lang_state,
             }

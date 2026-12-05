@@ -30,8 +30,17 @@ from app.chatbot.prompts import TOOL_ROUTING_PROMPT_TEMPLATE
 from app.chatbot.state import ChatState
 from app.config.settings import get_settings
 from app.guardrails.service import get_guardrails_service
-from app.guardrails.tools import MAX_TOOL_CALLS_PER_REQUEST, execute_tool
+from app.guardrails.tools import (
+    MAX_TOOL_CALLS_PER_REQUEST,
+    execute_tool,
+    find_newest_cached_search,
+)
 from app.llm.registry import get_chat_model, get_memory_helper_candidates, get_quota_router
+from app.services.search_budget import (
+    consume_user_daily_research_quota,
+    get_allowed_providers_csv,
+    record_provider_credits,
+)
 from app.services.token_service import count_tokens
 
 logger = logging.getLogger(__name__)
@@ -56,6 +65,17 @@ _QUERY_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 _ENTITY_PHRASE_RE = re.compile(r"\b([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2})\b")
+_PERSONAL_PROJECT_RE = re.compile(
+    r"\b(?:my|our|this\s+(?:app|project|repo|codebase|chat|conversation)|"
+    r"ttl|rate\s+limit|cache\s+ttl|config|configuration|earlier\s+message|previous\s+reply|"
+    r"above\s+code|my\s+code|our\s+service|my\s+preference)\b",
+    re.IGNORECASE,
+)
+
+
+def is_personal_or_project_query(message: str) -> bool:
+    """Return True when the prompt refers to the user's own project, config, or prior chat turns."""
+    return bool(_PERSONAL_PROJECT_RE.search(message or ""))
 _STOP_ENTITIES = {
     "The", "This", "That", "With", "From", "About", "Latest", "News", "Update", "Updates",
     "Today", "New", "More", "How", "Why", "What", "When", "Where", "Here", "After", "Before",
@@ -169,6 +189,7 @@ async def decide_live_tool_calls(
     )
 
     router = get_quota_router()
+    any_llm_succeeded = False
     for prov, mod in router_candidates[:4]:
         try:
             llm = get_chat_model(prov, mod, streaming=False)
@@ -179,6 +200,7 @@ async def decide_live_tool_calls(
                 timeout=6.0,
             )
             router.record_tokens(prov, mod, count_tokens(router_prompt) + 60)
+            any_llm_succeeded = True
             if getattr(decision, "use_web_search", False):
                 query = (getattr(decision, "search_query", "") or clean_msg).strip()[:200]
                 meta = {
@@ -187,9 +209,23 @@ async def decide_live_tool_calls(
                     "is_research_query": bool(getattr(decision, "is_research_query", False)),
                 }
                 return [{"name": "search__web_search", "args": {"query": query}, "meta": meta}]
+            # Condition 3 guard: if LLM returned False on an obvious time-sensitive external query, recover via freshness detector
+            if (
+                not is_personal_or_project_query(clean_msg)
+                and detect_target_period(clean_msg, datetime.now(timezone.utc).date()).kind == "latest"
+            ):
+                return [{"name": "search__web_search", "args": {"query": clean_msg[:200]}}]
             return []
         except Exception as exc:
             logger.warning("Autonomous tool routing failed on %s:%s (%s: %s)", prov, mod, type(exc).__name__, str(exc)[:120])
+
+    # Fallback when all router helper models timed out / errored
+    if (
+        not any_llm_succeeded
+        and not is_personal_or_project_query(clean_msg)
+        and detect_target_period(clean_msg, datetime.now(timezone.utc).date()).is_time_sensitive
+    ):
+        return [{"name": "search__web_search", "args": {"query": clean_msg[:200]}}]
     return []
 
 
@@ -428,6 +464,38 @@ async def _run_research_pipeline(
     fetch_timeout = max(2.0, float(settings.FETCH_TIMEOUT_S))
     search_output_cap = max(16000, max_results_per_search * (max_chars_per_result + 400))
 
+    # Per-user daily research-loop cap: fall back to a single search once exceeded
+    allow_full_loop, daily_count = await consume_user_daily_research_quota(
+        state.get("user_id"),
+        daily_cap=int(settings.RESEARCH_DAILY_CAP_PER_USER),
+    )
+    if not allow_full_loop:
+        logger.info(
+            "research_daily_cap_reached user=%s count=%d cap=%d — falling back to single search",
+            state.get("user_id"),
+            daily_count,
+            int(settings.RESEARCH_DAILY_CAP_PER_USER),
+        )
+        max_searches = 1
+        max_rounds = 1
+
+    # Speed-aware TTL for search result caching
+    if speed == "fast":
+        search_ttl_sec = int(settings.SEARCH_CACHE_TTL_FAST_S)
+    elif speed == "slow":
+        search_ttl_sec = int(settings.SEARCH_CACHE_TTL_SLOW_S)
+    else:
+        search_ttl_sec = int(settings.SEARCH_CACHE_TTL_MEDIUM_S)
+
+    allowed_providers_csv = await get_allowed_providers_csv(
+        settings.SEARCH_PROVIDER_ORDER,
+        monthly_budget=int(settings.SEARCH_MONTHLY_BUDGET),
+    )
+    search_objective = (
+        f"Answer the user question accurately using the newest authoritative sources: {user_message[:300]}. "
+        "Rank primary/official and reputable news pages first; exclude forums, social posts, and stale tickers."
+    )
+
     # Reserve 1 slot for ladder retry or entity follow-up when MAX_ROUNDS >= 2 and full loop is active
     needs_full_loop = target.is_time_sensitive or is_research_query or bool(_RESEARCH_HINT_RE.search(user_message))
     round1_budget = max(1, max_searches - 1) if (needs_full_loop and max_rounds >= 2 and max_searches >= 3) else max_searches
@@ -471,6 +539,9 @@ async def _run_research_pipeline(
             "topic": q_spec.get("topic", ""),
             "time_range": q_spec.get("time_range", ""),
             "search_depth": search_depth,
+            "objective": search_objective,
+            "prefer_official": q_spec.get("angle") == "official",
+            "allowed_providers": allowed_providers_csv,
         }
         if start_date:
             call_args["start_date"] = start_date
@@ -488,6 +559,7 @@ async def _run_research_pipeline(
                     injection_detector=svc.injection_detector,
                     secret_detector=svc.secret_scanner_detector,
                     max_output_chars=search_output_cap,
+                    ttl_override_sec=search_ttl_sec,
                 ),
                 timeout=min(search_timeout, remaining),
             )
@@ -498,13 +570,21 @@ async def _run_research_pipeline(
                 return []
             parsed = _unwrap_tool_json(raw_out)
             items = list(parsed.get("results") or []) if parsed else []
+            answering_provider = str(parsed.get("provider") or "tavily").lower() if parsed else "unknown"
             credits = int(parsed.get("credits_used", 2 if search_depth == "advanced" else 1)) if parsed else 0
             total_credits += credits
+            if credits > 0:
+                await record_provider_credits(
+                    answering_provider,
+                    credits,
+                    monthly_budget=int(settings.SEARCH_MONTHLY_BUDGET),
+                )
             if items:
                 succeeded_tools.append("search__web_search")
             query_logs.append({
                 "query": q_text,
                 "angle": q_spec.get("angle", ""),
+                "provider": answering_provider,
                 "depth": search_depth,
                 "topic": call_args["topic"],
                 "time_range": call_args["time_range"],
@@ -698,6 +778,40 @@ async def _run_research_pipeline(
     if not succeeded_tools or not selection.selected:
         from app.chatbot.nodes.prompt import select_prompt_configuration
 
+        reason_label = (
+            "Live web search is temporarily unavailable or timed out."
+            if failures
+            else "Live web search returned no matching results."
+        )
+        _emit_status(writer, f"{reason_label} Answering without live results…", stage="search_error")
+
+        cached_fallback = find_newest_cached_search(base_query)
+        history = list(state.get("history", []))
+        if cached_fallback is not None:
+            cached_date, cached_wrapped = cached_fallback
+            history.append(
+                SystemMessage(
+                    content=(
+                        f"[LIVE WEB SEARCH UNAVAILABLE | Today's Date: {format_display_date(now_dt.date())}]\n"
+                        f"Live search failed or all providers are currently unavailable ({'; '.join(failures[:3]) or 'no results'}). "
+                        "Do NOT answer from memory. State plainly that live web search is currently unavailable, "
+                        f"and you may summarize ONLY the cached search result below clearly labeled with its date ({cached_date}):\n\n"
+                        + cached_wrapped[:4000]
+                    )
+                )
+            )
+        else:
+            history.append(
+                SystemMessage(
+                    content=(
+                        f"[LIVE WEB SEARCH UNAVAILABLE | Today's Date: {format_display_date(now_dt.date())}]\n"
+                        f"{reason_label} ({'; '.join(failures[:3]) or '0 results'}). "
+                        "CRITICAL: Do NOT guess or answer from memory. State plainly in 1-2 short sentences that live web search "
+                        "is unavailable or returned no results right now, and suggest where to check directly."
+                    )
+                )
+            )
+
         fallback_prompt = await select_prompt_configuration(
             {**state, "used_live_mcp": False, "tool_calls": []}  # type: ignore[arg-type]
         )
@@ -715,6 +829,7 @@ async def _run_research_pipeline(
         })
         return {
             "prompt": fallback_prompt["prompt"],
+            "history": history,
             "used_live_mcp": False,
             "fetch_reason": None,
             "skip_cache": True,

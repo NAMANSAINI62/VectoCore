@@ -145,6 +145,22 @@ class Settings(BaseSettings):
     )
     RESEARCH_DENY_DOMAINS: str = ""
 
+    # Multi-Provider Search Resilience & Free-Tier Cost Controls
+    SEARCH_PROVIDER_ORDER: str = "tavily,exa,serper,jina,duckduckgo"
+    SEARCH_EXA_ENABLED: bool = False
+    SEARCH_SERPER_ENABLED: bool = False
+    SEARCH_JINA_ENABLED: bool = False
+    SEARCH_DDG_ENABLED: bool = True
+    EXA_API_KEY: str = ""
+    SERPER_API_KEY: str = ""
+    JINA_API_KEY: str = ""
+    SEARCH_MONTHLY_BUDGET: int = 900
+    SEARCH_EXHAUSTED_COOLDOWN_S: int = 3600
+    RESEARCH_DAILY_CAP_PER_USER: int = 20
+    SEARCH_CACHE_TTL_FAST_S: int = 1200
+    SEARCH_CACHE_TTL_MEDIUM_S: int = 21600
+    SEARCH_CACHE_TTL_SLOW_S: int = 86400
+
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: Any) -> Any:

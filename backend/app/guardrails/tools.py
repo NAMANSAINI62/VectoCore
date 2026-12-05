@@ -1,7 +1,9 @@
 """Minimal, deny-by-default MCP tool-calling firewall with strict Pydantic schemas and TTL cache."""
 
 import json
+import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, create_model
@@ -12,9 +14,39 @@ MAX_RESEARCH_TOOL_OUTPUT_CHARS = 32000
 
 TOOL_TTL_SECONDS: dict[str, int] = {
     "fetch__get_page": 300,       # 5m (MCP web fetch)
-    "search__web_search": 900,    # 15m (save Tavily free credits)
+    "search__web_search": 900,    # 15m default (overridden by topic speed in research mode)
 }
 _TOOL_TTL_CACHE: dict[str, tuple[float, str]] = {}
+_SEARCH_CACHE_ARCHIVE: dict[str, tuple[float, str, str]] = {}  # normalized_query -> (epoch_ts, display_date, wrapped)
+
+
+def normalize_search_cache_query(query: str) -> str:
+    """Normalize search queries for cache keys (lowercase, collapsed spaces, stripped punctuation)."""
+    cleaned = re.sub(r"[^\w\s]", " ", (query or "").lower(), flags=re.UNICODE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def find_newest_cached_search(query: str) -> tuple[str, str] | None:
+    """Return (display_date, wrapped_output) for the newest cached search matching `query`, if any."""
+    norm = normalize_search_cache_query(query)
+    if not norm:
+        return None
+    direct = _SEARCH_CACHE_ARCHIVE.get(norm)
+    if direct is not None:
+        return direct[1], direct[2]
+    # Fallback token overlap match against archived search results
+    q_tokens = set(norm.split())
+    if not q_tokens:
+        return None
+    best: tuple[float, str, str] | None = None
+    for cached_norm, entry in _SEARCH_CACHE_ARCHIVE.items():
+        c_tokens = set(cached_norm.split())
+        if not c_tokens:
+            continue
+        overlap = len(q_tokens & c_tokens) / float(max(len(q_tokens), len(c_tokens)))
+        if overlap >= 0.6 and (best is None or entry[0] > best[0]):
+            best = entry
+    return (best[1], best[2]) if best is not None else None
 
 
 def _json_schema_to_strict_model(name: str, schema: dict[str, Any]) -> type[BaseModel]:
@@ -83,6 +115,7 @@ async def execute_tool(
     injection_detector: Any | None = None,
     secret_detector: Any | None = None,
     max_output_chars: int | None = None,
+    ttl_override_sec: int | None = None,
 ) -> str:
     """Execute an allowlisted MCP tool with strict schema validation, wrapped TTL cache, and firewall checks."""
     _ = (owner_id, db)
@@ -102,8 +135,18 @@ async def execute_tool(
         else max(MAX_TOOL_OUTPUT_CHARS, min(int(max_output_chars), MAX_RESEARCH_TOOL_OUTPUT_CHARS))
     )
 
-    ttl = TOOL_TTL_SECONDS.get(name, 0)
-    cache_key = f"{name}:{effective_max_chars}:{json.dumps(parsed.model_dump(), sort_keys=True)}"
+    ttl = int(ttl_override_sec) if (ttl_override_sec is not None and ttl_override_sec > 0) else TOOL_TTL_SECONDS.get(name, 0)
+    cache_payload = parsed.model_dump(exclude_none=True)
+    norm_query = ""
+    if name == "search__web_search":
+        norm_query = normalize_search_cache_query(str(cache_payload.get("query") or ""))
+        cache_payload = {
+            **cache_payload,
+            "query": norm_query,
+        }
+        cache_payload.pop("allowed_providers", None)
+        cache_payload.pop("objective", None)
+    cache_key = f"{name}:{effective_max_chars}:{json.dumps(cache_payload, sort_keys=True)}"
     if ttl > 0:
         cached = _TOOL_TTL_CACHE.get(cache_key)
         if cached and cached[0] > time.monotonic():
@@ -128,4 +171,8 @@ async def execute_tool(
     wrapped = _wrap_untrusted_tool_output(name, truncated)
     if ttl > 0:
         _TOOL_TTL_CACHE[cache_key] = (time.monotonic() + ttl, wrapped)
+    if name == "search__web_search" and norm_query and '"results": []' not in truncated:
+        now_dt = datetime.now(timezone.utc)
+        disp = f"{now_dt.strftime('%b')} {now_dt.day}, {now_dt.year}"
+        _SEARCH_CACHE_ARCHIVE[norm_query] = (time.time(), disp, wrapped)
     return wrapped
