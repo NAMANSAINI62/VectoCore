@@ -19,26 +19,132 @@ import {
 import type { Message } from '../chatStream';
 import { ResponseLoadingBar } from './ResponseLoadingBar';
 
+const CITATION_DEF_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)[\]\u3011]([^\n]*)/gi;
+const INLINE_CITATION_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)(?:\s+["“]([^"”\n]{6,140})["”])?[\]\u3011](?!\()/gi;
+const CITATION_LABEL_RE = /^[[\u3010]?S\d+(?:-(?:SITE|WEB))?[\]\u3011]?$/i;
+const URL_IN_LINE_RE = /(https?:\/\/[^\s|)\]>,'"`]+)/i;
+const DATA_TAKEN_RE = /Data taken:\s*["“”']?([^"\n“”|]+)["“”']?/i;
+const QUOTED_EXCERPT_RE = /["“]([^"”\n]{10,140})["”]/;
+
+function shortSiteLabel(href?: string): string | null {
+  if (!href) return null;
+  try {
+    const host = new URL(href).hostname.replace(/^www\./i, '');
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+function buildTextFragmentUrl(rawUrl: string, excerpt?: string): string {
+  if (!excerpt || rawUrl.includes('#:~:text=')) return rawUrl;
+  // Keep a single contiguous clause (never cross sentence/pipe/newline/ellipsis boundaries)
+  const firstClause = excerpt
+    .replace(/[`*_#>\r\n]+/g, ' ')
+    .split(/[|•\n\u2026]|\.{2,}/)[0]
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["'“”(\[]+|["'“”.,;:!?)\]]+$/g, '')
+    .trim();
+  const words = firstClause.split(' ').filter(Boolean).slice(0, 8).join(' ');
+  if (words.length < 6) return rawUrl;
+  const base = rawUrl.split('#')[0];
+  // Encode per W3C Text Fragment spec (also escape dashes & parens safely)
+  const encoded = encodeURIComponent(words)
+    .replace(/-/g, '%2D')
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29');
+  return `${base}#:~:text=${encoded}`;
+}
+
+function linkifyCitations(content: string): string {
+  if (!content || (!content.includes('[S') && !content.includes('【S'))) return content;
+  const baseUrlMap = new Map<string, string>();
+  const fallbackExcerptMap = new Map<string, string>();
+  let match: RegExpExecArray | null;
+  CITATION_DEF_RE.lastIndex = 0;
+  while ((match = CITATION_DEF_RE.exec(content)) !== null) {
+    const key = match[1].toUpperCase();
+    const rest = match[2] || '';
+    const urlMatch = URL_IN_LINE_RE.exec(rest);
+    if (!urlMatch) continue;
+    const rawUrl = urlMatch[1].replace(/[.,;:!?]+$/, '');
+    if (!/^https?:\/\//i.test(rawUrl)) continue;
+    if (!baseUrlMap.has(key)) {
+      baseUrlMap.set(key, rawUrl);
+    }
+    const excerptMatch = DATA_TAKEN_RE.exec(rest) || QUOTED_EXCERPT_RE.exec(rest);
+    if (excerptMatch?.[1] && !fallbackExcerptMap.has(key)) {
+      fallbackExcerptMap.set(key, excerptMatch[1]);
+    }
+  }
+  if (baseUrlMap.size === 0) return content;
+
+  // Convert [S1-SITE "exact line quote"] or [S1-SITE] into clickable jump-to-line links
+  return content.replace(INLINE_CITATION_RE, (full, tag: string, inlineQuote?: string) => {
+    const key = tag.toUpperCase();
+    const baseUrl = baseUrlMap.get(key);
+    if (!baseUrl) return full;
+    const quote = (inlineQuote || fallbackExcerptMap.get(key) || '').trim();
+    const targetUrl = buildTextFragmentUrl(baseUrl, quote || undefined);
+    return `[${tag}](${targetUrl})`;
+  });
+}
+
+function pillTooltip(href?: string): string | undefined {
+  if (!href) return undefined;
+  const marker = '#:~:text=';
+  const idx = href.indexOf(marker);
+  if (idx === -1) return href;
+  try {
+    const snippet = decodeURIComponent(href.slice(idx + marker.length));
+    return `Jump to: "${snippet}" (${href.slice(0, idx)})`;
+  } catch {
+    return href;
+  }
+}
+
 const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
+  const processed = linkifyCitations(content);
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       components={{
-        a: ({ href, children, ...props }) => (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={href}
-            className="inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-semibold underline decoration-dotted hover:opacity-80 transition-opacity"
-            {...props}
-          >
-            {children}
-          </a>
-        ),
+        a: ({ href, children, ...props }) => {
+          const text = typeof children === 'string' ? children.trim() : '';
+          const isCitationTag = CITATION_LABEL_RE.test(text);
+          const siteLabel = isCitationTag ? shortSiteLabel(href) : null;
+          if (siteLabel) {
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={pillTooltip(href)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full border border-[var(--border)] bg-[var(--muted)] text-[10.5px] font-medium !no-underline text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors align-baseline"
+                {...props}
+              >
+                <Globe className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                <span>{siteLabel}</span>
+              </a>
+            );
+          }
+          return (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={href}
+              className="inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-semibold underline decoration-dotted hover:opacity-80 transition-opacity"
+              {...props}
+            >
+              {children}
+            </a>
+          );
+        },
       }}
     >
-      {content}
+      {processed}
     </ReactMarkdown>
   );
 });
