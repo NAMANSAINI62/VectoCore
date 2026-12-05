@@ -18,5 +18,8 @@ class HealthResponse(BaseModel):
         ..., description="Overall system health status"
     )
     version: str = Field(..., description="API Version")
+    git_sha: str | None = Field(default=None, description="Deployed commit SHA")
     environment: str = Field(..., description="Current running environment")
     database: ServiceHealth = Field(..., description="PostgreSQL status")
+    mcp_enabled: bool = Field(default=False, description="Whether MCP tools are enabled")
+    mcp_servers: dict[str, str] = Field(default_factory=dict, description="Per-server MCP readiness status")
