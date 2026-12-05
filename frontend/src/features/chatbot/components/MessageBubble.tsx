@@ -1,11 +1,13 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Globe,
   LoaderCircle,
@@ -20,13 +22,22 @@ import type { Message } from '../chatStream';
 import { ResponseLoadingBar } from './ResponseLoadingBar';
 
 const CITATION_DEF_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)[\]\u3011]([^\n]*)/gi;
-const INLINE_CITATION_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)(?:\s+["“]([^"”\n]{6,140})["”])?[\]\u3011](?!\()/gi;
-const CITATION_LABEL_RE = /^[[\u3010]?S\d+(?:-(?:SITE|WEB))?[\]\u3011]?$/i;
-const HOLLOW_NUMERIC_CITATION_RE = /^[[\u3010]?(?:\d+|S\d+(?:-(?:SITE|WEB))?)[\]\u3011]?$/i;
+const INLINE_CITATION_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)(?:\s+["“]([^"”\n]{4,180})["”])?[\]\u3011](?!\()/gi;
+const CITATION_LABEL_RE = /^[[\u3010]?S(\d+)(?:-(?:SITE|WEB))?[\]\u3011]?$/i;
 const PLACEHOLDER_HOSTS = new Set(['exact-url', 'url', 'source', 'your-url', 'example-url', 'localhost']);
 const URL_IN_LINE_RE = /(https?:\/\/[^\s|)\]>,'"`]+)/i;
 const DATA_TAKEN_RE = /Data taken:\s*["“”']?([^"\n“”|]+)["“”']?/i;
 const QUOTED_EXCERPT_RE = /["“]([^"”\n]{10,140})["”]/;
+const SOURCES_SECTION_RE = /(?:^|\n)\s*(?:#{1,3}\s*|\*{0,2})(?:Sources|Source\s+List|References)(?:\*{0,2})\s*:?\s*\n([\s\S]+)$/i;
+
+type ParsedSource = {
+  key: string;
+  number: string;
+  domain: string;
+  title: string;
+  date: string | null;
+  url: string;
+};
 
 function isSafeExternalHttpUrl(href?: string): boolean {
   if (!href || !/^https?:\/\//i.test(href.trim())) return false;
@@ -53,7 +64,6 @@ function shortSiteLabel(href?: string): string | null {
 
 function buildTextFragmentUrl(rawUrl: string, excerpt?: string): string {
   if (!excerpt || rawUrl.includes('#:~:text=')) return rawUrl;
-  // Keep a single contiguous clause (never cross sentence/pipe/newline/ellipsis boundaries)
   const firstClause = excerpt
     .replace(/[`*_#>\r\n]+/g, ' ')
     .split(/[|•\n\u2026]|\.{2,}/)[0]
@@ -64,7 +74,6 @@ function buildTextFragmentUrl(rawUrl: string, excerpt?: string): string {
   const words = firstClause.split(' ').filter(Boolean).slice(0, 8).join(' ');
   if (words.length < 6) return rawUrl;
   const base = rawUrl.split('#')[0];
-  // Encode per W3C Text Fragment spec (also escape dashes & parens safely)
   const encoded = encodeURIComponent(words)
     .replace(/-/g, '%2D')
     .replace(/\(/g, '%28')
@@ -72,10 +81,15 @@ function buildTextFragmentUrl(rawUrl: string, excerpt?: string): string {
   return `${base}#:~:text=${encoded}`;
 }
 
-function linkifyCitations(content: string): string {
-  if (!content || (!content.includes('[S') && !content.includes('【S'))) return content;
+function splitSourcesSection(content: string): {
+  body: string;
+  sources: ParsedSource[];
+  baseUrlMap: Map<string, string>;
+  fallbackExcerptMap: Map<string, string>;
+} {
   const baseUrlMap = new Map<string, string>();
   const fallbackExcerptMap = new Map<string, string>();
+
   let match: RegExpExecArray | null;
   CITATION_DEF_RE.lastIndex = 0;
   while ((match = CITATION_DEF_RE.exec(content)) !== null) {
@@ -84,7 +98,7 @@ function linkifyCitations(content: string): string {
     const urlMatch = URL_IN_LINE_RE.exec(rest);
     if (!urlMatch) continue;
     const rawUrl = urlMatch[1].replace(/[.,;:!?]+$/, '');
-    if (!/^https?:\/\//i.test(rawUrl)) continue;
+    if (!isSafeExternalHttpUrl(rawUrl)) continue;
     if (!baseUrlMap.has(key)) {
       baseUrlMap.set(key, rawUrl);
     }
@@ -93,10 +107,56 @@ function linkifyCitations(content: string): string {
       fallbackExcerptMap.set(key, excerptMatch[1]);
     }
   }
-  if (baseUrlMap.size === 0) return content;
 
-  // Convert [S1-SITE "exact line quote"] or [S1-SITE] into clickable jump-to-line links
-  return content.replace(INLINE_CITATION_RE, (full, tag: string, inlineQuote?: string) => {
+  const sectionMatch = SOURCES_SECTION_RE.exec(content);
+  if (!sectionMatch) {
+    return { body: content, sources: [], baseUrlMap, fallbackExcerptMap };
+  }
+
+  const block = sectionMatch[1];
+  const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+  const sources: ParsedSource[] = [];
+  for (const line of lines) {
+    const def = /^[*-]?\s*[[\u3010](S(\d+)(?:-(?:SITE|WEB))?)[\]\u3011]\s*(.+)$/i.exec(line);
+    if (!def) continue;
+    const key = def[1].toUpperCase();
+    const num = def[2];
+    const rest = def[3];
+    const urlMatch = URL_IN_LINE_RE.exec(rest);
+    if (!urlMatch) continue;
+    const rawUrl = urlMatch[1].replace(/[.,;:!?]+$/, '');
+    if (!isSafeExternalHttpUrl(rawUrl)) continue;
+    const domain = shortSiteLabel(rawUrl) ?? rawUrl;
+
+    // Extract clean title and optional "(date)" before the URL separator
+    const beforeUrl = rest.slice(0, urlMatch.index).replace(/\s*[-–—|]\s*$/, '').trim();
+    const dateMatch = /\(([^()]{3,35})\)\s*$/.exec(beforeUrl);
+    const date = dateMatch ? dateMatch[1].trim() : null;
+    const withoutDate = dateMatch ? beforeUrl.slice(0, dateMatch.index).trim() : beforeUrl;
+    const colonIdx = withoutDate.indexOf(':');
+    const title = (colonIdx !== -1 ? withoutDate.slice(colonIdx + 1) : withoutDate).trim() || domain;
+
+    sources.push({ key, number: num, domain, title, date, url: rawUrl });
+  }
+
+  if (sources.length === 0) {
+    return { body: content, sources: [], baseUrlMap, fallbackExcerptMap };
+  }
+
+  const body = content.slice(0, sectionMatch.index).trimEnd();
+  return { body, sources, baseUrlMap, fallbackExcerptMap };
+}
+
+function linkifyCitations(
+  body: string,
+  baseUrlMap: Map<string, string>,
+  fallbackExcerptMap: Map<string, string>,
+): string {
+  if (!body || (!body.includes('[S') && !body.includes('【S'))) return body;
+  if (baseUrlMap.size === 0) return body;
+
+  // Convert [S1 "exact line quote"] or [S1] into clickable numbered links (quote is hidden inside #:~:text=)
+  return body.replace(INLINE_CITATION_RE, (full, tag: string, inlineQuote?: string) => {
     const key = tag.toUpperCase();
     const baseUrl = baseUrlMap.get(key);
     if (!baseUrl) return full;
@@ -119,54 +179,111 @@ function pillTooltip(href?: string): string | undefined {
   }
 }
 
-const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
-  const processed = linkifyCitations(content);
+const SourcesAccordion = memo(function SourcesAccordion({ sources }: { sources: ParsedSource[] }) {
+  const [open, setOpen] = useState(false);
+  if (sources.length === 0) return null;
+
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        a: ({ href, children, ...props }) => {
-          const text = typeof children === 'string' ? children.trim() : '';
-          if (!isSafeExternalHttpUrl(href)) {
-            if (HOLLOW_NUMERIC_CITATION_RE.test(text)) {
-              return null;
+    <div className="mt-3 border-t border-[var(--border)] pt-2.5 font-sans">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] font-medium text-[var(--muted-foreground)] transition hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
+      >
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <span>Sources ({sources.length})</span>
+      </button>
+      {open && (
+        <ul className="mt-2 space-y-1.5 pl-1">
+          {sources.map((src) => (
+            <li
+              key={`${src.key}-${src.url}`}
+              className="flex flex-wrap items-baseline gap-1.5 text-[13.5px] leading-[1.5] text-[var(--foreground)] !ml-0 !list-none"
+            >
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--muted)] px-1.5 text-[11px] font-semibold text-[var(--foreground)]">
+                {src.number}
+              </span>
+              {isSafeExternalHttpUrl(src.url) ? (
+                <a
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={src.url}
+                  className="font-medium text-[var(--accent)] hover:underline"
+                >
+                  {src.domain}
+                </a>
+              ) : (
+                <span className="font-medium">{src.domain}</span>
+              )}
+              <span className="text-[var(--muted-foreground)]">—</span>
+              <span className="not-italic">{src.title}</span>
+              {src.date && (
+                <span className="text-[12.5px] text-[var(--muted-foreground)]">({src.date})</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});
+
+const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
+  const { processed, sources } = useMemo(() => {
+    const parsed = splitSourcesSection(content);
+    return {
+      processed: linkifyCitations(parsed.body, parsed.baseUrlMap, parsed.fallbackExcerptMap),
+      sources: parsed.sources,
+    };
+  }, [content]);
+
+  return (
+    <>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a: ({ href, children, ...props }) => {
+            const text = typeof children === 'string' ? children.trim() : '';
+            if (!isSafeExternalHttpUrl(href)) {
+              return <span>{children}</span>;
             }
-            return <span>{children}</span>;
-          }
-          const isCitationTag = CITATION_LABEL_RE.test(text);
-          const siteLabel = isCitationTag ? shortSiteLabel(href) : null;
-          if (siteLabel) {
+            const citeMatch = CITATION_LABEL_RE.exec(text);
+            if (citeMatch) {
+              const citeNum = citeMatch[1];
+              return (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={pillTooltip(href)}
+                  className="inline-flex h-[18px] min-w-[18px] items-center justify-center px-1 mx-0.5 rounded-full border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold !no-underline text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors align-baseline"
+                  {...props}
+                >
+                  {citeNum}
+                </a>
+              );
+            }
             return (
               <a
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                title={pillTooltip(href)}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full border border-[var(--border)] bg-[var(--muted)] text-[10.5px] font-medium !no-underline text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors align-baseline"
+                title={href}
+                className="font-medium underline decoration-dotted hover:opacity-80 transition-opacity"
                 {...props}
               >
-                <Globe className="h-2.5 w-2.5 shrink-0 opacity-70" />
-                <span>{siteLabel}</span>
+                {children}
               </a>
             );
-          }
-          return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={href}
-              className="inline-flex items-center px-1 py-0.2 mx-0.5 rounded text-[11px] font-semibold underline decoration-dotted hover:opacity-80 transition-opacity"
-              {...props}
-            >
-              {children}
-            </a>
-          );
-        },
-      }}
-    >
-      {processed}
-    </ReactMarkdown>
+          },
+        }}
+      >
+        {processed}
+      </ReactMarkdown>
+      <SourcesAccordion sources={sources} />
+    </>
   );
 });
 
@@ -214,7 +331,7 @@ export function MessageBubble({
     >
       {item.role === 'user' && (
         <div className="flex w-full items-center justify-end gap-2.5">
-          <div className="max-w-[82%] rounded-2xl bg-[var(--accent)] px-4 py-2.5 text-[13px] leading-relaxed text-[var(--accent-foreground)] shadow-xs">
+          <div className="max-w-[82%] rounded-2xl bg-[var(--accent)] px-4 py-2.5 font-sans text-[15px] leading-[1.6] text-[var(--accent-foreground)] shadow-xs">
             <p className="whitespace-pre-wrap break-words">{item.content}</p>
           </div>
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] border border-[var(--border)] text-[11px] font-semibold text-[var(--accent)]">
@@ -261,7 +378,7 @@ export function MessageBubble({
             )}
           </div>
 
-          <div className="w-full min-w-0 text-[13px] sm:text-[13.5px] leading-relaxed text-[var(--foreground)] break-words [&_a]:text-[var(--accent)] [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-[var(--code-bg)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-xs [&_code]:text-[var(--code-text)] [&_h1]:my-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-[var(--foreground)] [&_h2]:my-2.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--foreground)] [&_li]:ml-5 [&_li]:list-disc [&_li_pre]:-ml-5 [&_li_pre]:w-[calc(100%+1.25rem)] [&_ol_li]:list-decimal [&_p]:mb-2.5 [&_p:last-child]:mb-0 [&_pre]:my-3 [&_pre]:box-border [&_pre]:w-full [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--border)] [&_pre]:bg-[var(--code-bg)] [&_pre]:p-4 [&_pre]:text-xs [&_pre]:leading-relaxed [&_pre]:text-[var(--code-text)] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-3 [&_table]:w-full [&_td]:border [&_td]:border-[var(--border)] [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-[var(--border)] [&_th]:bg-[var(--muted)] [&_th]:px-2.5 [&_th]:py-1.5 [&_ul]:my-2.5">
+          <div className="w-full min-w-0 font-sans text-[15px] sm:text-[16px] leading-[1.6] text-[var(--foreground)] break-words [&_a]:text-[var(--accent)] [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-[var(--code-bg)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-[13px] [&_code]:text-[var(--code-text)] [&_em]:not-italic [&_h1]:my-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-[var(--foreground)] [&_h2]:my-2.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--foreground)] [&_li]:ml-5 [&_li]:list-disc [&_li_pre]:-ml-5 [&_li_pre]:w-[calc(100%+1.25rem)] [&_ol_li]:list-decimal [&_p]:mb-2.5 [&_p:last-child]:mb-0 [&_pre]:my-3 [&_pre]:box-border [&_pre]:w-full [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--border)] [&_pre]:bg-[var(--code-bg)] [&_pre]:p-4 [&_pre]:text-xs [&_pre]:leading-relaxed [&_pre]:text-[var(--code-text)] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-3 [&_table]:w-full [&_td]:border [&_td]:border-[var(--border)] [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-[var(--border)] [&_th]:bg-[var(--muted)] [&_th]:px-2.5 [&_th]:py-1.5 [&_ul]:my-2.5">
             {item.content ? (
               <MarkdownBody content={item.content} />
             ) : sending ? (
