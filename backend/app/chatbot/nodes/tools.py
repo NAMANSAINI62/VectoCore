@@ -861,6 +861,29 @@ async def _run_research_pipeline(
         "skip_cache": True,
         "used_live_mcp": True,
         "fetch_reason": f"Live MCP tool ({succeeded_names}) fetched real-time web data.",
+        "retrieved_sources": [
+            {
+                "title": str(s.get("title") or ""),
+                "url": str(s.get("url") or ""),
+                "domain": str(s.get("domain") or ""),
+                "display_date": str(s.get("display_date") or "date not shown"),
+                "basis": str(s.get("basis") or "snippet"),
+                "content": str(s.get("content") or ""),
+            }
+            for s in selection.selected
+        ],
+        "freshness_status": selection.freshness_status,
+        "newest_source_date": selection.newest_source_date,
+        "research_is_time_sensitive": target.is_time_sensitive,
+        "research_server_date": format_display_date(now_dt.date()),
+        "research_stats": {
+            "searches_used": searches_used,
+            "total_credits_used": total_credits,
+            "selected_rung": selection.best_rung,
+            "fetched_count": len(fetched_urls),
+            "failures_count": len(failures),
+            "total_latency_ms": total_latency_ms,
+        },
     }
 
 
@@ -963,6 +986,17 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
     if not succeeded_tools:
         from app.chatbot.nodes.prompt import select_prompt_configuration
 
+        _emit_status(writer, "Live web tool failed or returned no results — answering without live data…", stage="search_error")
+        history = list(state.get("history", []))
+        history.append(
+            SystemMessage(
+                content=(
+                    f"[LIVE WEB SEARCH UNAVAILABLE | Today's Date: {format_display_date(datetime.now(timezone.utc).date())}]\n"
+                    "The live search/fetch tool failed, timed out, or returned no usable results. "
+                    "CRITICAL: Do NOT fabricate facts from memory. State plainly that live web data could not be retrieved right now."
+                )
+            )
+        )
         fallback_prompt = await select_prompt_configuration(
             {**state, "used_live_mcp": False, "tool_calls": []}  # type: ignore[arg-type]
         )
@@ -980,6 +1014,7 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
         })
         return {
             "prompt": fallback_prompt["prompt"],
+            "history": history,
             "used_live_mcp": False,
             "fetch_reason": None,
             "skip_cache": True,

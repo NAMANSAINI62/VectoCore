@@ -11,6 +11,7 @@ from langchain_core.messages import SystemMessage
 from langchain_core.output_parsers import StrOutputParser
 from langgraph.config import get_stream_writer
 
+from app.chatbot.postprocess import postprocess_research_response
 from app.chatbot.prompts import TIER_RESPONSE_POLICIES
 from app.chatbot.state import ChatState
 from app.config.settings import get_settings
@@ -283,7 +284,19 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
         raise last_exc
 
     used_live_mcp = bool(state.get("used_live_mcp", False))
+    retrieved_sources = list(state.get("retrieved_sources") or [])
+    research_stats = dict(state.get("research_stats") or {})
     full_text = _sanitize_model_artifacts(full_text, used_live_mcp=used_live_mcp)
+    if used_live_mcp and retrieved_sources:
+        full_text, research_stats = postprocess_research_response(
+            full_text,
+            sources=retrieved_sources,
+            server_date=str(state.get("research_server_date") or ""),
+            freshness_status=str(state.get("freshness_status") or "fresh"),
+            newest_source_date=state.get("newest_source_date"),
+            is_time_sensitive=bool(state.get("research_is_time_sensitive", False)),
+            stats=research_stats,
+        )
     is_valid = validate_generated_response_language(full_text, eff_lang)
 
     # Bounded 1-retry if LLM violated effective_response_language
@@ -310,6 +323,16 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
         retry_text = "".join(retry_chunks)
         if retry_text.strip():
             full_text = _sanitize_model_artifacts(retry_text, used_live_mcp=used_live_mcp)
+            if used_live_mcp and retrieved_sources:
+                full_text, research_stats = postprocess_research_response(
+                    full_text,
+                    sources=retrieved_sources,
+                    server_date=str(state.get("research_server_date") or ""),
+                    freshness_status=str(state.get("freshness_status") or "fresh"),
+                    newest_source_date=state.get("newest_source_date"),
+                    is_time_sensitive=bool(state.get("research_is_time_sensitive", False)),
+                    stats=research_stats,
+                )
             is_valid = validate_generated_response_language(full_text, eff_lang)
 
     skip_cache = bool(state.get("skip_cache", False))
@@ -360,4 +383,5 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
         "active_model": active_model,
         "switched_from": switched_from,
         "switch_reason": switch_reason,
+        "research_stats": research_stats,
     }

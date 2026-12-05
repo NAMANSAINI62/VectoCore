@@ -31,6 +31,12 @@ class ChatState(TypedDict, total=False):
     skip_cache: bool
     used_live_mcp: bool
     tool_calls: list[dict[str, Any]]
+    retrieved_sources: list[dict[str, Any]]
+    freshness_status: str
+    newest_source_date: str | None
+    research_is_time_sensitive: bool
+    research_server_date: str
+    research_stats: dict[str, Any]
     cache_writable: bool
     fetch_reason: str | None
     cache_lookup: Any
