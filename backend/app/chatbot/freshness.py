@@ -341,15 +341,78 @@ def _parse_date_string(raw: str, *, today: date | None = None) -> date | None:
     return None
 
 
+_TOPIC_STOPWORDS = {
+    "what", "which", "who", "whom", "whose", "where", "when", "why", "how", "is", "are", "was",
+    "were", "be", "been", "being", "am", "do", "does", "did", "can", "could", "should", "would",
+    "will", "shall", "may", "might", "the", "a", "an", "and", "or", "but", "in", "on", "at", "to",
+    "for", "of", "with", "by", "from", "about", "as", "into", "like", "through", "after", "over",
+    "between", "out", "against", "during", "without", "before", "under", "around", "among", "its",
+    "their", "his", "her", "my", "our", "your", "this", "that", "these", "those", "latest", "newest",
+    "new", "current", "currently", "today", "now", "recent", "recently", "right", "week", "month",
+    "year", "day", "news", "update", "updates", "version", "versions", "release", "releases",
+    "released", "releasing", "stable", "major", "key", "feature", "features", "change", "changes",
+    "announcement", "announcements", "officially", "announced", "so", "far", "please", "search",
+    "tell", "me", "give", "show", "find", "aaj", "abhi", "kya", "hai", "hain", "mein", "ka", "ki",
+    "ke", "aur", "taaza", "taza", "rate", "rates", "price", "prices", "results", "standings",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+    "oct", "nov", "dec",
+}
+
+
+def extract_topic_keywords(query: str) -> list[str]:
+    """Extract high-signal topical keywords from a user query (excluding time/filler words)."""
+    tokens = re.findall(r"[a-zA-Z0-9\u0900-\u097F]{2,}", (query or "").lower())
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        if tok in _TOPIC_STOPWORDS or tok.isdigit():
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            keywords.append(tok)
+    return keywords
+
+
+def _matches_topic_keywords(item: dict[str, Any], keywords: list[str]) -> bool:
+    if not keywords:
+        return True
+    haystack = " ".join(
+        [
+            str(item.get("title") or ""),
+            str(item.get("url") or ""),
+            str(item.get("content") or "")[:1200],
+        ]
+    ).lower()
+    for kw in keywords:
+        if kw in haystack:
+            return True
+        # Handle common stem/abbreviation variants (e.g. postgresql -> postgres)
+        if kw == "postgresql" and "postgres" in haystack:
+            return True
+        if len(kw) >= 6 and kw[:5] in haystack:
+            return True
+    return False
+
+
 def parse_result_date(result: dict[str, Any], *, today: date | None = None) -> date | None:
-    """Extract publication date: published_date -> URL date -> title date/year -> None."""
+    """Extract publication date: published_date -> URL date -> title date/year -> None (rejecting future pub dates)."""
+    max_allowed = (today + timedelta(days=1)) if today is not None else None
+
+    def _valid_pub(dt: date | None) -> date | None:
+        if dt is None:
+            return None
+        if max_allowed is not None and dt > max_allowed:
+            return None
+        return dt
+
     pub = result.get("published_date") or result.get("publishedDate") or result.get("date")
     if isinstance(pub, date) and not isinstance(pub, datetime):
-        return pub
+        return _valid_pub(pub)
     if isinstance(pub, datetime):
-        return pub.date()
+        return _valid_pub(pub.date())
     if isinstance(pub, str) and pub.strip():
-        dt = _parse_date_string(pub, today=today)
+        dt = _valid_pub(_parse_date_string(pub, today=today))
         if dt is not None:
             return dt
 
@@ -357,23 +420,23 @@ def parse_result_date(result: dict[str, Any], *, today: date | None = None) -> d
     if url:
         m_u = _URL_FULL_DATE_RE.search(url)
         if m_u:
-            dt = _safe_date(int(m_u.group(1)), int(m_u.group(2)), int(m_u.group(3)))
+            dt = _valid_pub(_safe_date(int(m_u.group(1)), int(m_u.group(2)), int(m_u.group(3))))
             if dt is not None:
                 return dt
         m_um = _URL_YEAR_MONTH_RE.search(url)
         if m_um:
-            dt = _safe_date(int(m_um.group(1)), int(m_um.group(2)), 1)
+            dt = _valid_pub(_safe_date(int(m_um.group(1)), int(m_um.group(2)), 1))
             if dt is not None:
                 return dt
 
     title = str(result.get("title") or "")
     if title:
-        dt = _parse_date_string(title, today=today)
+        dt = _valid_pub(_parse_date_string(title, today=today))
         if dt is not None:
             return dt
         m_yr = _EXPLICIT_YEAR_RE.search(title)
         if m_yr:
-            return _safe_date(int(m_yr.group(1)), 1, 1)
+            return _valid_pub(_safe_date(int(m_yr.group(1)), 1, 1))
 
     return None
 
@@ -521,6 +584,7 @@ def pick_best_rung(
     max_items: int = 8,
     low_priority_domains: str | set[str] | None = None,
     deny_domains: str | set[str] | None = None,
+    topic_query: str = "",
 ) -> FreshnessSelection:
     """
     Pick the first non-empty rung on the recency ladder (never skipping, never mixing lower rungs).
@@ -536,6 +600,14 @@ def pick_best_rung(
     low_set = _parse_domain_set(low_priority_domains)
 
     deduped = deduplicate_results(results)
+
+    # Topical relevance guard: prevent off-topic recent pages (e.g. iOS 27 for PostgreSQL) from hijacking Rung 1
+    topic_keywords = extract_topic_keywords(topic_query)
+    if topic_keywords:
+        relevant = [item for item in deduped if _matches_topic_keywords(item, topic_keywords)]
+        if relevant:
+            deduped = relevant
+
     buckets: dict[int, list[dict[str, Any]]] = {1: [], 2: [], 3: [], 4: [], 5: []}
     total_considered = 0
 

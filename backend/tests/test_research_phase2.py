@@ -182,6 +182,37 @@ def test_postprocess_handles_fullwidth_brackets_and_never_drops_valid_sources() 
     assert "Sources\n" in out_uncited
     assert stats_uncited["sources_cited"] == 2
 
+    # Case C (Bug A): Multi-citation comma brackets `[S1, S2]` and `[S1 "...", S2 "..."]` expand cleanly with zero raw leaks
+    raw_multi = (
+        'Gold and space updates arrived together [S1, S2].\n'
+        'Details confirmed [S1 "24 carat gold price in India", S2 "crewed Orion spacecraft beyond low Earth"].'
+    )
+    out_multi, stats_multi = postprocess_research_response(
+        raw_multi,
+        sources=sources,
+        server_date="Dec 5, 2026",
+        freshness_status="fresh",
+        newest_source_date="Dec 5, 2026",
+        is_time_sensitive=True,
+    )
+    assert "[S1, S2]" not in out_multi
+    assert ", S2" not in out_multi
+    assert "[S1" in out_multi and "[S2" in out_multi
+    assert stats_multi["sources_cited"] == 2
+
+    # Case D (Bug D): Single-sentence content starting with "As of Dec 5, 2026, Tokyo is..." must NEVER be stripped empty!
+    raw_as_of_sentence = 'As of Dec 5, 2026, Tokyo is cloudy at 10C with a high of 15C [S2 "crewed Orion spacecraft beyond low Earth"].'
+    out_as_of, _ = postprocess_research_response(
+        raw_as_of_sentence,
+        sources=sources,
+        server_date="Dec 5, 2026",
+        freshness_status="fresh",
+        newest_source_date="Dec 5, 2026",
+        is_time_sensitive=True,
+    )
+    assert "Tokyo is cloudy at 10C" in out_as_of
+    assert out_as_of.startswith("As of Dec 5, 2026, the newest source is dated Dec 5, 2026.")
+
 
 def test_tools_stage_populates_structured_sources_for_postprocess() -> None:
     emitted: list[dict] = []

@@ -622,6 +622,7 @@ async def _run_research_pipeline(
         max_items=max_results_per_search,
         low_priority_domains=settings.RESEARCH_LOW_PRIORITY_DOMAINS,
         deny_domains=settings.RESEARCH_DENY_DOMAINS,
+        topic_query=user_message,
     )
 
     # Round 2A: Ladder retry if target is time-sensitive and Rung 1 is empty
@@ -659,6 +660,7 @@ async def _run_research_pipeline(
                     max_items=max_results_per_search,
                     low_priority_domains=settings.RESEARCH_LOW_PRIORITY_DOMAINS,
                     deny_domains=settings.RESEARCH_DENY_DOMAINS,
+                    topic_query=user_message,
                 )
                 if selection.best_rung is not None and selection.best_rung <= 2:
                     break
@@ -687,6 +689,7 @@ async def _run_research_pipeline(
                     max_items=max_results_per_search,
                     low_priority_domains=settings.RESEARCH_LOW_PRIORITY_DOMAINS,
                     deny_domains=settings.RESEARCH_DENY_DOMAINS,
+                    topic_query=user_message,
                 )
 
     # Mark default basis = "snippet"

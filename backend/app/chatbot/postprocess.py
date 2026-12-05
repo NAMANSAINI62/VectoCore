@@ -31,9 +31,31 @@ _MODEL_META_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _LEADING_AS_OF_RE = re.compile(
-    r"^\s*As\s+of\s+[^\n.]+?(?:the\s+newest\s+source\s+is\s+dated\s+[^\n.]+)?\.\s*",
+    r"^\s*As\s+of\s+[^\n.]+?,\s*the\s+newest\s+source\s+is\s+dated\s+[^\n.]+\.\s*",
     re.IGNORECASE,
 )
+_MULTI_CITE_BRACKET_RE = re.compile(
+    r"[[\u3010]\s*(S\d+(?:\s+(?:[\"“][^\"”\n]{1,180}[\"”]|'[^'\n]{1,180}'))?(?:\s*[,;]\s*S\d+(?:\s+(?:[\"“][^\"”\n]{1,180}[\"”]|'[^'\n]{1,180}'))?)+)\s*[\]\u3011]",
+    re.IGNORECASE,
+)
+_SINGLE_ITEM_IN_MULTI_RE = re.compile(
+    r"S(\d+)(?:\s+(?:[\"“]([^\"”\n]{1,180})[\"”]|'([^'\n]{1,180})'))?",
+    re.IGNORECASE,
+)
+
+
+def _split_multi_citations(text: str) -> str:
+    """Expand comma/semicolon-separated multi-citations like `[S1, S2]` or `[S1 "a", S2 "b"]` into separate brackets."""
+    def _expand(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        parts: list[str] = []
+        for item in _SINGLE_ITEM_IN_MULTI_RE.finditer(inner):
+            idx = item.group(1)
+            q = (item.group(2) or item.group(3) or "").strip()
+            parts.append(f'[S{idx} "{q}"]' if q else f"[S{idx}]")
+        return " ".join(parts) if parts else match.group(0)
+
+    return _MULTI_CITE_BRACKET_RE.sub(_expand, text)
 # Strip underscore italics (_Title_ or __Title__) outside URLs and snake_case identifiers
 _UNDERSCORE_ITALICS_RE = re.compile(r"(?<![A-Za-z0-9/])_{1,2}([^_\n]{2,120}?)_{1,2}(?![A-Za-z0-9/])")
 
@@ -172,14 +194,18 @@ def postprocess_research_response(
     sources_match = _SOURCES_HEADING_RE.search(text)
     body = text[: sources_match.start()].rstrip() if sources_match else text.rstrip()
 
-    # 2. Strip leading redundant "As of ..." banner, forbidden report sections, labels, meta lines, and underscore italics
+    # 2. Strip leading redundant "As of ..., the newest source is dated ..." banner, forbidden sections, labels, meta lines, italics
+    original_body = body
     if is_time_sensitive:
         body = _LEADING_AS_OF_RE.sub("", body).lstrip()
     body = _UNWANTED_SECTION_RE.sub("\n", body)
     body = _LABEL_PREFIX_RE.sub(r"\1\2", body)
     body = _MODEL_META_LINE_RE.sub("", body)
     body = _strip_underscore_italics_preserving_urls(body)
+    body = _split_multi_citations(body)
     body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if not body and original_body.strip():
+        body = _split_multi_citations(original_body.strip())
 
     # 3. Validate every [S# "quote"] / 【S# "quote"】 citation and renumber surviving sources from S1
     citation_total = 0

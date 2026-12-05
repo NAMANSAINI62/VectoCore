@@ -149,10 +149,32 @@ def test_classify_speed_fast_medium_slow_and_hindi() -> None:
 
 
 def test_parse_result_date_priority_and_missing_dates() -> None:
-    assert parse_result_date({"published_date": "Tue, 03 Dec 2026 17:00:00 GMT", "url": "https://a.com/2024/01/01/old"}) == date(2026, 12, 3)
-    assert parse_result_date({"published_date": None, "url": "https://news.example.org/2026/11/19/story"}) == date(2026, 11, 19)
-    assert parse_result_date({"published_date": None, "url": "https://example.org/post", "title": "Update on Dec 1, 2026"}) == date(2026, 12, 1)
-    assert parse_result_date({"published_date": None, "url": "https://example.org/post", "title": "No date anywhere"}) is None
+    today = date(2026, 12, 5)
+    assert parse_result_date({"published_date": "Tue, 03 Dec 2026 17:00:00 GMT", "url": "https://a.com/2024/01/01/old"}, today=today) == date(2026, 12, 3)
+    assert parse_result_date({"published_date": None, "url": "https://news.example.org/2026/11/19/story"}, today=today) == date(2026, 11, 19)
+    assert parse_result_date({"published_date": None, "url": "https://example.org/post", "title": "Update on Dec 1, 2026"}, today=today) == date(2026, 12, 1)
+    assert parse_result_date({"published_date": None, "url": "https://example.org/post", "title": "No date anywhere"}, today=today) is None
+    # Bug C regression: future year mentioned in article title ("in 2027") must NOT be treated as a Jan 1, 2027 pub date
+    assert parse_result_date({"published_date": None, "url": "https://igeeksblog.com/upcoming-apple-products", "title": "Upcoming Apple products in 2027"}, today=today) is None
+
+
+def test_topic_relevance_filter_prevents_offtopic_rung1_hijack() -> None:
+    today = date(2026, 12, 5)
+    target = detect_target_period("What is the latest version of PostgreSQL released and its key new features?", today)
+    items = [
+        {"title": "iOS 27.3 beta 3 release date", "url": "https://meteoraweb.com/ios-27-3", "domain": "meteoraweb.com", "published_date": "2026-12-03", "score": 0.95, "content": "Apple releases iOS 27.3 beta 3 to developers."},
+        {"title": "Googlebook December update", "url": "https://9to5google.com/2026/12/03/googlebook", "domain": "9to5google.com", "published_date": "2026-12-03", "score": 0.92, "content": "Googlebook rolling out 48 new features."},
+        {"title": "PostgreSQL 17.2 Released", "url": "https://www.postgresql.org/about/news/postgresql-172-released/", "domain": "postgresql.org", "published_date": "2026-11-14", "score": 0.85, "content": "The PostgreSQL Global Development Group announces PostgreSQL 17.2."},
+    ]
+    sel = pick_best_rung(
+        items,
+        target,
+        today,
+        speed="medium",
+        topic_query="What is the latest version of PostgreSQL released and its key new features?",
+    )
+    assert len(sel.selected) == 1
+    assert sel.selected[0]["domain"] == "postgresql.org"
 
 
 def test_five_rung_ladder_never_skips_or_mixes_rungs() -> None:
