@@ -22,9 +22,24 @@ import { ResponseLoadingBar } from './ResponseLoadingBar';
 const CITATION_DEF_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)[\]\u3011]([^\n]*)/gi;
 const INLINE_CITATION_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)(?:\s+["“]([^"”\n]{6,140})["”])?[\]\u3011](?!\()/gi;
 const CITATION_LABEL_RE = /^[[\u3010]?S\d+(?:-(?:SITE|WEB))?[\]\u3011]?$/i;
+const HOLLOW_NUMERIC_CITATION_RE = /^[[\u3010]?(?:\d+|S\d+(?:-(?:SITE|WEB))?)[\]\u3011]?$/i;
+const PLACEHOLDER_HOSTS = new Set(['exact-url', 'url', 'source', 'your-url', 'example-url', 'localhost']);
 const URL_IN_LINE_RE = /(https?:\/\/[^\s|)\]>,'"`]+)/i;
 const DATA_TAKEN_RE = /Data taken:\s*["“”']?([^"\n“”|]+)["“”']?/i;
 const QUOTED_EXCERPT_RE = /["“]([^"”\n]{10,140})["”]/;
+
+function isSafeExternalHttpUrl(href?: string): boolean {
+  if (!href || !/^https?:\/\//i.test(href.trim())) return false;
+  try {
+    const parsed = new URL(href.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes('.') || PLACEHOLDER_HOSTS.has(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function shortSiteLabel(href?: string): string | null {
   if (!href) return null;
@@ -112,6 +127,12 @@ const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }
       components={{
         a: ({ href, children, ...props }) => {
           const text = typeof children === 'string' ? children.trim() : '';
+          if (!isSafeExternalHttpUrl(href)) {
+            if (HOLLOW_NUMERIC_CITATION_RE.test(text)) {
+              return null;
+            }
+            return <span>{children}</span>;
+          }
           const isCitationTag = CITATION_LABEL_RE.test(text);
           const siteLabel = isCitationTag ? shortSiteLabel(href) : null;
           if (siteLabel) {
