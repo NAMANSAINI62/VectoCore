@@ -113,13 +113,74 @@ def test_postprocess_citation_validation_renumbering_and_removal_rate() -> None:
     assert "[S1] reuters.com: Reuters Tech Brief (Dec 3, 2026) - https://reuters.com/tech/telegram-dec-2026" in final_text
     assert "[S2] telegram.org: Telegram Launches Group Video Upgrade (Dec 2, 2026) - https://telegram.org/blog/group_video_2026" in final_text
 
-    # 5. Condition 10: removal rate logged accurately in research_stats (5 total, 2 valid, 3 removed -> 0.6)
+    # 5. Condition 10: removal/quote-drop rate logged accurately in research_stats (5 total, 2 verbatim valid, 1 nonexistent removed, 2 quotes dropped -> 0.6)
     assert stats["citation_total"] == 5
     assert stats["citation_valid"] == 2
-    assert stats["citation_removed"] == 3
+    assert stats["citation_removed"] == 1
+    assert stats["citation_quote_dropped"] == 2
     assert stats["citation_removal_rate"] == 0.6
     assert stats["sources_cited"] == 2
     assert stats["searches_used"] == 3
+
+
+def test_postprocess_handles_fullwidth_brackets_and_never_drops_valid_sources() -> None:
+    sources = [
+        {
+            "title": "IBJA Gold Rates India",
+            "url": "https://goodreturns.in/gold-rates-india.html",
+            "domain": "goodreturns.in",
+            "display_date": "Dec 5, 2026",
+            "basis": "snippet",
+            "content": "Today 24 carat gold price in India stands at Rs 127695 per 10 grams according to IBJA benchmark rates.",
+        },
+        {
+            "title": "NASA Artemis II Tracking Update",
+            "url": "https://www.nasa.gov/blogs/artemis/2026/12/04/tracking/",
+            "domain": "nasa.gov",
+            "display_date": "Dec 4, 2026",
+            "basis": "snippet",
+            "content": "Volunteer stations worldwide successfully tracked the crewed Orion spacecraft beyond low Earth orbit during Artemis II.",
+        },
+    ]
+
+    # Case A: Full-width 【S1 "..."】 brackets with pipe quote -> converted to clean ASCII [S1] + deterministic Sources!
+    raw_fullwidth = (
+        '24K gold in India is Rs 1,27,695 per 10 grams 【S1 "₹1,27,695 | ₹12,769.50"】.\n'
+        'Artemis II Orion spacecraft was tracked worldwide 【S2 "paraphrased non-verbatim quote"】.'
+    )
+    out_fw, stats_fw = postprocess_research_response(
+        raw_fullwidth,
+        sources=sources,
+        server_date="Dec 5, 2026",
+        freshness_status="fresh",
+        newest_source_date="Dec 5, 2026",
+        is_time_sensitive=True,
+    )
+    assert "【" not in out_fw
+    assert "】" not in out_fw
+    assert "[S1" in out_fw
+    assert "[S2" in out_fw
+    assert "https://goodreturns.in/gold-rates-india.html" in out_fw
+    assert "https://www.nasa.gov/blogs/artemis/2026/12/04/tracking/" in out_fw
+    assert stats_fw["sources_cited"] == 2
+
+    # Case B: Model forgets ALL citations -> safety net matches lines back to real sources and builds Sources
+    raw_uncited = (
+        "Volunteer stations tracked the crewed Orion spacecraft beyond low Earth orbit during Artemis II.\n"
+        "The 24 carat gold price in India stands at Rs 127695 per 10 grams per IBJA benchmark rates."
+    )
+    out_uncited, stats_uncited = postprocess_research_response(
+        raw_uncited,
+        sources=sources,
+        server_date="Dec 5, 2026",
+        freshness_status="fresh",
+        newest_source_date="Dec 5, 2026",
+        is_time_sensitive=True,
+    )
+    assert "[S1" in out_uncited
+    assert "[S2" in out_uncited
+    assert "Sources\n" in out_uncited
+    assert stats_uncited["sources_cited"] == 2
 
 
 def test_tools_stage_populates_structured_sources_for_postprocess() -> None:

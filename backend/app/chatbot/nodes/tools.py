@@ -82,6 +82,7 @@ _STOP_ENTITIES = {
     "January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December", "Monday", "Tuesday", "Wednesday",
     "Thursday", "Friday", "Saturday", "Sunday", "Reuters", "Bloomberg", "TechCrunch",
+    "Check", "Releases", "Release", "Price", "Prices", "Rate", "Rates", "Live", "Gold",
 }
 
 

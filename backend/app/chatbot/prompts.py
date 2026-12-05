@@ -399,10 +399,11 @@ or nothing better exists, and then say so. Include only what answers the
 question: no background facts, history or trivia that was not asked for.
 
 === 6. CITATIONS ===
-Put one at the end of each sentence or bullet it supports:
+Put one at the end of each sentence or bullet it supports using standard
+ASCII square brackets (never full-width 【】 brackets):
 [S1 "four to eight consecutive words copied from the source"]
-- The words must be copied exactly from the same sentence as the claim and
-  contain no quotation marks.
+- The words must be copied verbatim from the same sentence as the claim and
+  contain no quotation marks or table pipes (|).
 - Never use a headline, a date or a cut-off fragment as the anchor. Minimum
   4 words, maximum 8.
 - One citation per claim; two only if two sources both support it. None
@@ -417,8 +418,9 @@ Put one at the end of each sentence or bullet it supports:
 2. Then the details in the shape that fits:
    - Lists of items (releases, events, updates, results): short bullets
      under plain headings such as "Already out" and "Coming up", or
-     "Latest" and "Earlier". Newest or soonest first. Line format:
-     Item (type) - Date [citation]. One bullet per item. Cover every
+     "Latest" and "Earlier". Strictly newest or soonest date first (never
+     put an older date under "Latest" and a newer date under "Earlier").
+     Line format: Item (type) - Date [citation]. One bullet per item. Cover every
      distinct major item found, up to 8, and say how many more exist.
    - Comparisons: one small table.
    - Explanations: 2 to 4 short paragraphs.
