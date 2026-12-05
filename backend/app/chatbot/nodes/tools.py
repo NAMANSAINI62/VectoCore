@@ -144,6 +144,7 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
     svc = get_guardrails_service()
     writer = get_stream_writer()
     results: list[str] = []
+    succeeded_tools: list[str] = []
     has_search_call = any(str(c.get("name", "")) == "search__web_search" for c in tool_calls)
     for call in tool_calls[:MAX_TOOL_CALLS_PER_REQUEST]:
         name = str(call.get("name", ""))
@@ -165,6 +166,8 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
             )
             if "[TOOL OUTPUT BLOCKED" in out:
                 logger.warning("Live MCP tool '%s' output blocked by firewall: %s", name, out)
+            elif out.strip() and not (name == "search__web_search" and '"results": []' in out):
+                succeeded_tools.append(name)
             results.append(f"[{name}]: {out}")
 
             # Auto-enrich sparse JS-SPA URL fetches (< 700 chars) with multi-source web search
@@ -188,7 +191,8 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
                             injection_detector=svc.injection_detector,
                             secret_detector=svc.secret_scanner_detector,
                         )
-                        if enrich_out and "[TOOL OUTPUT BLOCKED" not in enrich_out:
+                        if enrich_out and "[TOOL OUTPUT BLOCKED" not in enrich_out and '"results": []' not in enrich_out:
+                            succeeded_tools.append("search__web_search")
                             results.append(f"[search__web_search]: {enrich_out}")
                     except Exception:
                         pass
@@ -200,6 +204,54 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
                 f"[{name} unavailable{target_info}]: {type(exc).__name__}"
                 + (f": {err_detail}" if err_detail else "")
             )
+
+    telemetry_base = {
+        "input_language": state.get("input_language", "English"),
+        "effective_response_language": state.get("effective_response_language", "English"),
+        "language_policy": state.get("language_policy", "default"),
+        "memory_used": bool(state.get("memory_active", False)),
+        "memory_window_messages": int(state.get("memory_window_count", 0)),
+        "memory_tokens": int(state.get("memory_tokens", 0)),
+    }
+    if not succeeded_tools:
+        from app.chatbot.nodes.prompt import select_prompt_configuration
+
+        fallback_prompt = await select_prompt_configuration(
+            {**state, "used_live_mcp": False, "tool_calls": []}  # type: ignore[arg-type]
+        )
+        writer({
+            "event": "cache.telemetry",
+            "data": {
+                "hit": False,
+                "cache_type": "miss",
+                "cache_source": "LLM API",
+                "similarity_score": None,
+                "lookup_latency_ms": 0,
+                "saved_tokens": 0,
+                **telemetry_base,
+            },
+        })
+        return {
+            "prompt": fallback_prompt["prompt"],
+            "used_live_mcp": False,
+            "fetch_reason": None,
+            "skip_cache": True,
+        }
+
+    succeeded_names = ", ".join(sorted(set(succeeded_tools)))
+    writer({
+        "event": "cache.telemetry",
+        "data": {
+            "hit": False,
+            "cache_type": "fetch",
+            "cache_source": f"Live MCP ({succeeded_names})",
+            "similarity_score": None,
+            "lookup_latency_ms": 0,
+            "saved_tokens": 0,
+            **telemetry_base,
+        },
+    })
+
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     used_fetch = any(str(c.get("name", "")) == "fetch__get_page" for c in tool_calls)
     source_hint = (
@@ -229,4 +281,9 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
             )
         )
     )
-    return {"history": history, "skip_cache": True}
+    return {
+        "history": history,
+        "skip_cache": True,
+        "used_live_mcp": True,
+        "fetch_reason": f"Live MCP tool ({succeeded_names}) fetched real-time web data.",
+    }

@@ -103,13 +103,6 @@ async def check_cache(state: ChatState) -> dict[str, Any]:
         )
         if live_calls:
             tool_names = ", ".join(sorted({str(c.get("name", "")) for c in live_calls if c.get("name")}))
-            _emit_cache_telemetry(
-                writer,
-                hit=False,
-                cache_type="fetch",
-                cache_source=f"Live MCP ({tool_names})",
-                extra=mem_telemetry_extra,
-            )
             return {
                 "is_cached": False,
                 "skip_cache": True,

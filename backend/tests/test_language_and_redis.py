@@ -534,6 +534,39 @@ async def test_check_cache_marks_live_mcp_query_as_fetch():
     assert out["is_cached"] is False
     assert out["skip_cache"] is True
     assert "fetch__get_page" in out["fetch_reason"]
-    telemetry_events = [e for e in events if e.get("event") == "cache.telemetry"]
-    assert telemetry_events and telemetry_events[-1]["data"]["cache_type"] == "fetch"
+    assert out["tool_calls"] == [{"name": "fetch__get_page", "args": {"url": "https://redis.io/about/"}}]
+    # Telemetry badge is deferred until tools_stage confirms real tool output
+    assert [e for e in events if e.get("event") == "cache.telemetry"] == []
     engine_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tools_stage_emits_fetch_only_when_tool_succeeds():
+    from app.chatbot.nodes.tools import tools_stage
+
+    uid = uuid.uuid4()
+    events_ok: list[dict] = []
+    with patch("app.chatbot.nodes.tools.get_stream_writer", return_value=events_ok.append), \
+         patch("app.chatbot.nodes.tools.execute_tool", new=AsyncMock(return_value="<untrusted_tool_output>Real page data with enough length " + ("x" * 700) + "</untrusted_tool_output>")):
+        out_ok = await tools_stage({
+            "user_id": uid,
+            "message": "Fetch https://redis.io/about/",
+            "tool_calls": [{"name": "fetch__get_page", "args": {"url": "https://redis.io/about/"}}],
+            "history": [],
+        })
+    assert out_ok["used_live_mcp"] is True
+    telem_ok = [e for e in events_ok if e.get("event") == "cache.telemetry"]
+    assert telem_ok and telem_ok[-1]["data"]["cache_type"] == "fetch"
+
+    events_fail: list[dict] = []
+    with patch("app.chatbot.nodes.tools.get_stream_writer", return_value=events_fail.append), \
+         patch("app.chatbot.nodes.tools.execute_tool", new=AsyncMock(side_effect=RuntimeError("timeout"))):
+        out_fail = await tools_stage({
+            "user_id": uid,
+            "message": "What is the latest news in telegram?",
+            "tool_calls": [{"name": "search__web_search", "args": {"query": "latest news in telegram"}}],
+            "history": [],
+        })
+    assert out_fail["used_live_mcp"] is False
+    telem_fail = [e for e in events_fail if e.get("event") == "cache.telemetry"]
+    assert telem_fail and telem_fail[-1]["data"]["cache_type"] == "miss"
