@@ -36,6 +36,8 @@ jobs:
           context: ./backend
           file: ./backend/Dockerfile
           push: true
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           tags: |
             ghcr.io/namansaini62/vectocore-api:latest
             ghcr.io/namansaini62/vectocore-api:${{ github.sha }}
@@ -49,7 +51,10 @@ jobs:
 
       - name: Deploy new revision to Azure Container Apps
         run: |
+          RG="${{ secrets.AZURE_RESOURCE_GROUP }}"
+          RG="${RG:-vectocore-rg}"
+          az config set extension.use_dynamic_install=yes_without_prompt
           az containerapp update \
             --name vectocore-api \
-            --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} \
-            --image ghcr.io/namansaini62/vectocore-api:${{ github.sha }}
+            --resource-group "$RG" \
+            --image "ghcr.io/namansaini62/vectocore-api:${{ github.sha }}"
