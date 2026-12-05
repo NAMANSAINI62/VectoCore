@@ -30,6 +30,7 @@ class ChatState(TypedDict, total=False):
     is_cached: bool
     skip_cache: bool
     used_live_mcp: bool
+    tool_calls: list[dict[str, Any]]
     cache_writable: bool
     fetch_reason: str | None
     cache_lookup: Any

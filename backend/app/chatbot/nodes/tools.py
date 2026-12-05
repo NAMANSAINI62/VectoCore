@@ -76,8 +76,27 @@ async def decide_live_tool_calls(
     if not clean_msg:
         return []
 
-    candidates = get_memory_helper_candidates(exclude_model=active_model, estimated_tokens=800)
-    if not candidates:
+    raw_candidates = get_memory_helper_candidates(exclude_model=active_model, estimated_tokens=800)
+    # Order by provider diversity first (1 Gemini -> NVIDIA -> Groq fallback -> remaining)
+    # so a Gemini 503/slowdown never stalls all router attempts on one provider.
+    router_candidates: list[tuple[str, str]] = []
+    seen_providers: set[str] = set()
+    for prov, mod in raw_candidates:
+        if prov not in seen_providers:
+            router_candidates.append((prov, mod))
+            seen_providers.add(prov)
+    from app.config.settings import get_settings
+
+    _s = get_settings()
+    if (_s.GROQ_API_KEY or "").strip() and "groq" not in seen_providers:
+        groq_mod = (_s.GROQ_DEFAULT_MODEL or "openai/gpt-oss-20b").strip()
+        if groq_mod:
+            router_candidates.append(("groq", groq_mod))
+            seen_providers.add("groq")
+    for pair in raw_candidates:
+        if pair not in router_candidates:
+            router_candidates.append(pair)
+    if not router_candidates:
         return []
 
     recent_snippet = ""
@@ -96,14 +115,14 @@ async def decide_live_tool_calls(
     )
 
     router = get_quota_router()
-    for prov, mod in candidates[:2]:
+    for prov, mod in router_candidates[:4]:
         try:
             llm = get_chat_model(prov, mod, streaming=False)
             structured_llm = llm.with_structured_output(ToolRoutingDecision)
             router.record_request(prov, mod)
             decision = await asyncio.wait_for(
                 structured_llm.ainvoke([HumanMessage(content=router_prompt)]),
-                timeout=3.5,
+                timeout=6.0,
             )
             router.record_tokens(prov, mod, count_tokens(router_prompt) + 60)
             if getattr(decision, "use_web_search", False):
@@ -111,7 +130,7 @@ async def decide_live_tool_calls(
                 return [{"name": "search__web_search", "args": {"query": query}}]
             return []
         except Exception as exc:
-            logger.debug("Autonomous tool routing skipped on %s:%s (%s)", prov, mod, type(exc).__name__)
+            logger.warning("Autonomous tool routing failed on %s:%s (%s: %s)", prov, mod, type(exc).__name__, str(exc)[:120])
     return []
 
 
@@ -185,9 +204,18 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
     used_fetch = any(str(c.get("name", "")) == "fetch__get_page" for c in tool_calls)
     source_hint = (
         "Note: Results labeled `[fetch__get_page]` are SITE sources ([S#-SITE]); "
-        "results labeled `[search__web_search]` are WEB sources ([S#-WEB])."
+        "results labeled `[search__web_search]` are WEB sources ([S#-WEB]). "
+        "CRITICAL CITATION FORMAT FOR JUMP-TO-LINE LINKS: For EVERY inline citation in your answer, include the exact 4 to 8 consecutive verbatim words "
+        "copied directly from THAT SPECIFIC SENTENCE/LINE on the page inside quotes right inside the bracket, like: "
+        '`[S1-SITE "exact 4-8 words from that line"]` or `[S1-WEB "exact 4-8 words from that line"]`. '
+        "Each different fact or table row MUST use the exact quote from its OWN specific line (NEVER reuse the page title or top header for every citation, and NEVER span across two headings/lines). "
+        "In the Source List at the end, ALWAYS include the exact full https:// URL for every [S#-SITE] / [S#-WEB] entry."
         if used_fetch
-        else "Note: Cite every retrieved source cleanly as [S#] mapped to your Source Ledger."
+        else "Note: CRITICAL CITATION FORMAT FOR JUMP-TO-LINE LINKS: For EVERY inline citation in your answer, include the exact 4 to 8 consecutive verbatim words "
+        "copied directly from THAT SPECIFIC SENTENCE/LINE in the search result inside quotes right inside the bracket, like: "
+        '`[S1 "exact 4-8 words from that line"]`. '
+        "Each different fact MUST use the exact quote from its OWN specific line (never reuse the page title). "
+        "In the Source Ledger at the end, ALWAYS include the exact full https:// URL for every [S#] entry."
     )
     history = list(state.get("history", []))
     history.append(

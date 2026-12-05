@@ -55,7 +55,7 @@ def resolve_and_validate_host(hostname: str) -> str:
 def _strip_html_fragment(fragment: str, *, strip_chrome: bool = True, strip_header: bool = True) -> str:
     cleaned = re.sub(r"<!--.*?-->", " ", fragment, flags=re.DOTALL)
     cleaned = re.sub(
-        r"<(script|style|noscript|template|svg|iframe)[^>]*>.*?</\1>",
+        r"<(head|script|style|noscript|template|svg|iframe)[^>]*>.*?</\1>",
         " ",
         cleaned,
         flags=re.IGNORECASE | re.DOTALL,
@@ -68,9 +68,17 @@ def _strip_html_fragment(fragment: str, *, strip_chrome: bool = True, strip_head
             cleaned,
             flags=re.IGNORECASE | re.DOTALL,
         )
+    # Preserve line boundaries across block tags so verbatim quotes stay inside one block
+    cleaned = re.sub(
+        r"</?(?:p|div|li|ul|ol|tr|td|th|br|hr|section|article|blockquote|h[1-6])[^>]*>",
+        "\n",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     cleaned = html.unescape(cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
 
 
 def _extract_meta_description(raw_html: str) -> str:
