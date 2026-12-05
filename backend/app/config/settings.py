@@ -125,6 +125,26 @@ class Settings(BaseSettings):
     LANGSMITH_PROJECT: str = "vectocore-prod"
     LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
 
+    # Live Web Research Pipeline (Phase 1+ — safe defaults for instant rollback)
+    RESEARCH_MODE_ENABLED: bool = True
+    MAX_SEARCHES: int = 5
+    MAX_FETCHES: int = 4
+    MAX_ROUNDS: int = 2
+    SEARCH_TIMEOUT_S: float = 10.0
+    FETCH_TIMEOUT_S: float = 10.0
+    TOTAL_BUDGET_S: float = 25.0
+    MAX_RESULTS_PER_SEARCH: int = 8
+    MAX_CHARS_PER_RESULT: int = 1500
+    MAX_CONTEXT_CHARS: int = 14000
+    MAX_CHARS_PER_FETCHED_PAGE: int = 3000
+    RESEARCH_DEFAULT_SEARCH_DEPTH: Literal["basic", "advanced"] = "basic"
+    RESEARCH_RETRY_SEARCH_DEPTH: Literal["basic", "advanced"] = "advanced"
+    RESEARCH_LOW_PRIORITY_DOMAINS: str = (
+        "youtube.com,youtu.be,tiktok.com,instagram.com,facebook.com,"
+        "x.com,twitter.com,reddit.com,quora.com,pinterest.com,dailymotion.com,vimeo.com"
+    )
+    RESEARCH_DENY_DOMAINS: str = ""
+
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: Any) -> Any:

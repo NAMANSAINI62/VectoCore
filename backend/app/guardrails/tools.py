@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, create_model
 
 MAX_TOOL_CALLS_PER_REQUEST = 3
 MAX_TOOL_OUTPUT_CHARS = 4000
+MAX_RESEARCH_TOOL_OUTPUT_CHARS = 32000
 
 TOOL_TTL_SECONDS: dict[str, int] = {
     "fetch__get_page": 300,       # 5m (MCP web fetch)
@@ -32,7 +33,14 @@ def _json_schema_to_strict_model(name: str, schema: dict[str, Any]) -> type[Base
     for prop_name, prop_spec in props.items():
         if prop_name in ("owner_id", "user_id"):
             continue
-        py_type = type_map.get(str((prop_spec or {}).get("type", "string")), Any)
+        spec = prop_spec or {}
+        raw_type = spec.get("type")
+        if not raw_type and isinstance(spec.get("anyOf"), list):
+            for branch in spec["anyOf"]:
+                if isinstance(branch, dict) and branch.get("type") and branch.get("type") != "null":
+                    raw_type = branch["type"]
+                    break
+        py_type = type_map.get(str(raw_type or "string"), Any)
         if prop_name in required:
             fields[prop_name] = (py_type, ...)
         else:
@@ -74,6 +82,7 @@ async def execute_tool(
     db: Any = None,
     injection_detector: Any | None = None,
     secret_detector: Any | None = None,
+    max_output_chars: int | None = None,
 ) -> str:
     """Execute an allowlisted MCP tool with strict schema validation, wrapped TTL cache, and firewall checks."""
     _ = (owner_id, db)
@@ -87,8 +96,14 @@ async def execute_tool(
     schema_cls = _json_schema_to_strict_model(name, mcp_tool.input_schema)
     parsed = schema_cls.model_validate(raw_args)
 
+    effective_max_chars = (
+        MAX_TOOL_OUTPUT_CHARS
+        if max_output_chars is None
+        else max(MAX_TOOL_OUTPUT_CHARS, min(int(max_output_chars), MAX_RESEARCH_TOOL_OUTPUT_CHARS))
+    )
+
     ttl = TOOL_TTL_SECONDS.get(name, 0)
-    cache_key = f"{name}:{json.dumps(parsed.model_dump(), sort_keys=True)}"
+    cache_key = f"{name}:{effective_max_chars}:{json.dumps(parsed.model_dump(), sort_keys=True)}"
     if ttl > 0:
         cached = _TOOL_TTL_CACHE.get(cache_key)
         if cached and cached[0] > time.monotonic():
@@ -100,7 +115,7 @@ async def execute_tool(
         parsed.model_dump(exclude_none=True),
     )
 
-    truncated = output[:MAX_TOOL_OUTPUT_CHARS]
+    truncated = output[:effective_max_chars]
     if injection_detector is not None and getattr(injection_detector, "available", False):
         res = await injection_detector.check(truncated, layer="tool")
         if res.decision.value in ("BLOCK", "FALLBACK") and not getattr(res, "degraded", False):
