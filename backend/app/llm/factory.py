@@ -32,6 +32,7 @@ def get_chat_model(provider: str, model: str, *, streaming: bool = True) -> Base
             timeout=settings.OPENROUTER_TIMEOUT_SECONDS,
             max_retries=1,
             streaming=streaming,
+            **({"reasoning_effort": "low"} if "gpt-oss-20b" in model.lower() else {}),
         ),
         "openrouter": lambda: ChatOpenAI(
             model=model,

@@ -55,7 +55,7 @@ def validate_generated_response_language(text: str, effective_response_language:
 
 
 def _is_failover_error(exc: Exception) -> tuple[bool, bool]:
-    """Return (should_failover, is_daily_quota) for transient rate-limit or availability errors."""
+    """Return (should_failover, is_daily_quota) for transient rate-limit, payload-size, or provider errors."""
     name = type(exc).__name__.lower()
     text = str(exc).lower()
     is_rate = (
@@ -64,15 +64,23 @@ def _is_failover_error(exc: Exception) -> tuple[bool, bool]:
         or "resourceexhausted" in name
         or "429" in text
         or "rate limit" in text
+        or "tokens per minute" in text
         or "quota" in text
     )
     is_unavailable = (
         is_rate
-        or "503" in text
-        or "504" in text
+        or "apierror" in name
+        or "internalservererror" in name
         or "serviceunavailable" in name
         or "deadlineexceeded" in name
         or "timeout" in name
+        or "empty response" in text
+        or "500" in text
+        or "502" in text
+        or "503" in text
+        or "504" in text
+        or "413" in text
+        or "request too large" in text
     )
     is_daily = "per-day" in text or "per day" in text or "daily" in text or "rpd" in text
     return is_unavailable, is_daily
@@ -96,9 +104,11 @@ _CITATION_ARTIFACT_RE = re.compile(
 )
 
 
-def _sanitize_model_artifacts(text: str) -> str:
-    """Strip leaked empty citation placeholders (e.g. [[No citation available]]) from model replies."""
+def _sanitize_model_artifacts(text: str, *, used_live_mcp: bool = False) -> str:
+    """Strip leaked empty citation placeholders when MCP search/fetch was not triggered."""
     if not text:
+        return text
+    if used_live_mcp:
         return text
     cleaned = _CITATION_ARTIFACT_RE.sub("", text)
     return re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned).strip()
@@ -214,6 +224,10 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
                     if chunk:
                         chunks.append(chunk)
             full_text = "".join(chunks)
+            if not full_text.strip():
+                raise RuntimeError(
+                    f"Empty response from {cand_provider}:{cand_model} (token/reasoning exhaustion)"
+                )
             active_provider = cand_provider
             active_model = cand_model
             last_exc = None
@@ -258,7 +272,8 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
     if last_exc is not None:
         raise last_exc
 
-    full_text = _sanitize_model_artifacts(full_text)
+    used_live_mcp = bool(state.get("used_live_mcp", False))
+    full_text = _sanitize_model_artifacts(full_text, used_live_mcp=used_live_mcp)
     is_valid = validate_generated_response_language(full_text, eff_lang)
 
     # Bounded 1-retry if LLM violated effective_response_language
@@ -284,7 +299,7 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
                 retry_chunks.append(chunk)
         retry_text = "".join(retry_chunks)
         if retry_text.strip():
-            full_text = _sanitize_model_artifacts(retry_text)
+            full_text = _sanitize_model_artifacts(retry_text, used_live_mcp=used_live_mcp)
             is_valid = validate_generated_response_language(full_text, eff_lang)
 
     skip_cache = bool(state.get("skip_cache", False))
