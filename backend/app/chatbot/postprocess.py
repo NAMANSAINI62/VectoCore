@@ -9,9 +9,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Match both ASCII [S1 "..."] and full-width lenticular 【S1 "..."】 brackets (with optional quote)
+# Match both ASCII [S1 "..."] and full-width lenticular 【S1 "..."】 brackets (allowing apostrophes like NASA's inside double quotes)
 _INLINE_CITE_RE = re.compile(
-    r"[[\u3010]\s*S(\d+)(?:\s+[\"“']([^\"”'\n]{1,180})[\"”'])?\s*[\]\u3011]",
+    r"[[\u3010]\s*S(\d+)(?:\s+(?:[\"“]([^\"”\n]{1,180})[\"”]|'([^'\n]{1,180})'))?\s*[\]\u3011]",
     re.IGNORECASE,
 )
 _SOURCES_HEADING_RE = re.compile(
@@ -199,7 +199,7 @@ def postprocess_research_response(
         nonlocal citation_total, citation_removed, citation_quote_dropped, citation_quote_recovered
         citation_total += 1
         old_idx = int(match.group(1))
-        quote = (match.group(2) or "").strip()
+        quote = (match.group(2) or match.group(3) or "").strip()
 
         # Nonexistent source index -> remove completely (hallucinated citation)
         if old_idx < 1 or old_idx > len(sources):

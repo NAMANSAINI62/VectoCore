@@ -143,10 +143,10 @@ def test_postprocess_handles_fullwidth_brackets_and_never_drops_valid_sources() 
         },
     ]
 
-    # Case A: Full-width 【S1 "..."】 brackets with pipe quote -> converted to clean ASCII [S1] + deterministic Sources!
+    # Case A: Full-width 【S1 "..."】 brackets with pipe quote + apostrophe inside double quotes -> clean ASCII [S#] + Sources!
     raw_fullwidth = (
         '24K gold in India is Rs 1,27,695 per 10 grams 【S1 "₹1,27,695 | ₹12,769.50"】.\n'
-        'Artemis II Orion spacecraft was tracked worldwide 【S2 "paraphrased non-verbatim quote"】.'
+        'Artemis II Orion spacecraft was tracked worldwide [S2 "NASA\'s Artemis II mission tracked worldwide"].'
     )
     out_fw, stats_fw = postprocess_research_response(
         raw_fullwidth,
