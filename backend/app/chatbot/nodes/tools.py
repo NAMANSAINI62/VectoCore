@@ -252,7 +252,8 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
         },
     })
 
-    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now_dt = datetime.now(timezone.utc)
+    now_utc = now_dt.strftime("%b %d, %Y (%Y-%m-%d %H:%M UTC)")
     used_fetch = any(str(c.get("name", "")) == "fetch__get_page" for c in tool_calls)
     source_hint = (
         "Note: Results labeled `[fetch__get_page]` are SITE sources ([S#-SITE]); "
@@ -263,19 +264,16 @@ async def tools_stage(state: ChatState) -> dict[str, Any]:
         "Each different fact or table row MUST use the exact quote from its OWN specific line (NEVER reuse the page title or top header for every citation, and NEVER span across two headings/lines). "
         "In the Source List at the end, ALWAYS include the exact full https:// URL for every [S#-SITE] / [S#-WEB] entry."
         if used_fetch
-        else "Note: CRITICAL CITATION FORMAT FOR JUMP-TO-LINE LINKS: For EVERY inline citation in your answer, include the exact 4 to 8 consecutive verbatim words "
-        "copied directly from THAT SPECIFIC SENTENCE/LINE in the search result inside quotes right inside the bracket, like: "
-        '`[S1 "exact 4-8 words from that line"]`. '
-        "Each different fact MUST use the exact quote from its OWN specific line (never reuse the page title). "
-        "In the Source Ledger at the end, ALWAYS include the exact full https:// URL for every [S#] entry."
+        else "Note: Follow the exact inline citation format `[S1 \"four to eight consecutive words copied from the source\"]` "
+        "and end with `Sources` listing `[S1] Publisher: Article title (publication date) - https://full-url` using the exact full https:// URLs from the results below."
     )
     history = list(state.get("history", []))
     history.append(
         SystemMessage(
             content=(
-                f"[LIVE MCP TOOL RESULTS — ALREADY RETRIEVED FOR YOU | Current Time: {now_utc}]\n"
-                "CRITICAL: Live web/page results are ALREADY provided below. Answer directly from these retrieved results "
-                "and NEVER claim that you lack real-time or internet access when the retrieved data contains the answer.\n"
+                f"[LIVE MCP TOOL RESULTS — ALREADY RETRIEVED FOR YOU | Today's Date: {now_utc}]\n"
+                "CRITICAL: Live web/page results are ALREADY provided below. Answer directly from these retrieved results, "
+                "NEVER repeat the <untrusted_tool_output> wrapper text, and NEVER claim that you lack real-time or internet access when results are provided.\n"
                 f"{source_hint}\n\n"
                 + "\n".join(results)
             )

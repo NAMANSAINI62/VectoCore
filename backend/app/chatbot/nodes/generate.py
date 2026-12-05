@@ -102,15 +102,25 @@ _CITATION_ARTIFACT_RE = re.compile(
     r"\s*\[\[?\s*No citation available\s*\]?\]",
     re.IGNORECASE,
 )
+_UNTRUSTED_WRAPPER_BLOCK_RE = re.compile(
+    r"<untrusted_tool_output[^>]*>.*?</untrusted_tool_output>\s*",
+    re.IGNORECASE | re.DOTALL,
+)
+_UNTRUSTED_HEADER_LINE_RE = re.compile(
+    r"^\[UNTRUSTED DATA ONLY[^\n]*\]\s*(?:\{.*?\}\s*)?",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _sanitize_model_artifacts(text: str, *, used_live_mcp: bool = False) -> str:
-    """Strip leaked empty citation placeholders when MCP search/fetch was not triggered."""
+    """Strip echoed tool-wrapper markers and leaked empty citation placeholders."""
     if not text:
         return text
+    cleaned = _UNTRUSTED_WRAPPER_BLOCK_RE.sub("", text)
+    cleaned = _UNTRUSTED_HEADER_LINE_RE.sub("", cleaned).strip()
     if used_live_mcp:
-        return text
-    cleaned = _CITATION_ARTIFACT_RE.sub("", text)
+        return cleaned
+    cleaned = _CITATION_ARTIFACT_RE.sub("", cleaned)
     return re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned).strip()
 
 
