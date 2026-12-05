@@ -95,7 +95,7 @@ async def prepare_memory(state: ChatState) -> dict[str, Any]:
                 "memory_note": f"Short-term memory active ({len(window.messages)} msgs, {total_mem_tokens:,} tokens).",
                 "cache_lookup_query": raw_message,
                 "rewritten_query": None,
-                "cache_writable": True,
+                "cache_writable": bool(rewrite.cacheable),
                 "used_live_mcp": False,
                 "history": window.messages,
             }

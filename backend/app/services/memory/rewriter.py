@@ -42,7 +42,11 @@ _CONTEXTUAL_CUE_RE = re.compile(
 _REPLY_SPECIFIC_RE = re.compile(
     r"\b(?:make\s+(?:it|that|this|point\s*\d+|step\s*\d+|the\s+(?:first|second|third|last)\s+\w+)\s+(?:shorter|longer|simpler|clearer|more\s+\w+)|"
     r"shorten|rewrite\s+(?:the\s+)?(?:above|previous|last)|remove\s+the\s+last|"
-    r"continue\s+(?:the\s+code|from\s+where)|do\s+the\s+same)\b",
+    r"continue\s+(?:the\s+code|from\s+where)|do\s+the\s+same|"
+    r"what\s+(?:is|are|was|were)\s+(?:my|our)\b|"
+    r"(?:my|our)\s+current\b|"
+    r"what\s+did\s+i\s+(?:say|tell|set|mention)|remind\s+me\s+(?:what|of\s+my)|"
+    r"mera\s+current|meri\s+current)\b",
     re.IGNORECASE,
 )
 
@@ -54,10 +58,14 @@ def needs_contextual_rewrite(message: str, prior_count: int) -> bool:
     clean = (message or "").strip()
     if not clean:
         return False
+    if _REPLY_SPECIFIC_RE.search(clean):
+        return True
     if _URL_RE.search(clean) and not _CONTEXTUAL_CUE_RE.search(clean):
         return False
     words = clean.split()
     if len(words) < 12:
+        return True
+    if _REPLY_SPECIFIC_RE.search(clean):
         return True
     return bool(_CONTEXTUAL_CUE_RE.search(clean))
 
@@ -72,6 +80,14 @@ async def rewrite_followup_query(
     """Condense a context-dependent follow-up into a standalone query using the 250K TPM helper chain."""
     settings = get_settings()
     is_reply_specific = bool(_REPLY_SPECIFIC_RE.search(message or ""))
+    if is_reply_specific:
+        return RewriteResult(
+            needs_context=True,
+            standalone_query=message,
+            cacheable=False,
+            rewritten=False,
+            reason="reply_specific",
+        )
     candidates = get_memory_helper_candidates(
         exclude_model=active_model,
         estimated_tokens=int(getattr(settings, "STM_REWRITE_MAX_INPUT_TOKENS", 5000)),
@@ -124,7 +140,7 @@ async def rewrite_followup_query(
             return RewriteResult(
                 needs_context=needs_ctx,
                 standalone_query=standalone if needs_ctx else message,
-                cacheable=cacheable if needs_ctx else True,
+                cacheable=cacheable,
                 rewritten=needs_ctx and standalone.lower() != message.strip().lower(),
                 helper_model=mod,
                 timed_out=False,
