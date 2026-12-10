@@ -108,6 +108,9 @@ class CacheTelemetry(Base):
     rejected_candidates_snapshot: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     returned_response_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
     validation_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fact_verification: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True).with_variant(JSON(), "sqlite"), nullable=True
+    )
 
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
     model: Mapped[str] = mapped_column(String(160), nullable=False)

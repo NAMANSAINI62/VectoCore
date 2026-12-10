@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     NVIDIA_API_KEY: str = ""
     NVIDIA_AVAILABLE_MODELS: str = "nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-bolt-e4b"
 
+    AZURE_FOUNDRY_API_KEY: str = ""
+    AZURE_FOUNDRY_BASE_URL: str = ""
+    AZURE_FOUNDRY_AVAILABLE_MODELS: str = ""
+
     NVIDIA_EMBED_API_KEY: str = ""
     EMBEDDING_MODEL_NAME: str = "nvidia/nemotron-3.5-embed-1b"
 
@@ -99,7 +103,7 @@ class Settings(BaseSettings):
 
     # Short-Term Memory (Option B: Pragmatic Hybrid — active across all chat providers; helper chain on Gemini & NVIDIA)
     STM_ENABLED: bool = True
-    STM_SUPPORTED_PROVIDERS: str = "gemini,nvidia,groq,cohere,openrouter"
+    STM_SUPPORTED_PROVIDERS: str = "gemini,nvidia,groq,cohere,openrouter,azure"
     STM_HELPER_MODELS: str = (
         "gemini::gemini-3.5-flash-lite,"
         "gemini::gemini-3.1-flash-lite,"
@@ -133,10 +137,10 @@ class Settings(BaseSettings):
     SEARCH_TIMEOUT_S: float = 10.0
     FETCH_TIMEOUT_S: float = 10.0
     TOTAL_BUDGET_S: float = 25.0
-    MAX_RESULTS_PER_SEARCH: int = 8
-    MAX_CHARS_PER_RESULT: int = 1500
-    MAX_CONTEXT_CHARS: int = 14000
-    MAX_CHARS_PER_FETCHED_PAGE: int = 3000
+    MAX_RESULTS_PER_SEARCH: int = 10
+    MAX_CHARS_PER_RESULT: int = 2000
+    MAX_CONTEXT_CHARS: int = 18000
+    MAX_CHARS_PER_FETCHED_PAGE: int = 4000
     RESEARCH_DEFAULT_SEARCH_DEPTH: Literal["basic", "advanced"] = "basic"
     RESEARCH_RETRY_SEARCH_DEPTH: Literal["basic", "advanced"] = "advanced"
     RESEARCH_LOW_PRIORITY_DOMAINS: str = (
@@ -160,6 +164,10 @@ class Settings(BaseSettings):
     SEARCH_CACHE_TTL_FAST_S: int = 1200
     SEARCH_CACHE_TTL_MEDIUM_S: int = 21600
     SEARCH_CACHE_TTL_SLOW_S: int = 86400
+
+    # AWS Strands FactVerifierAgent (live web / MCP turns only; fail-open)
+    STRANDS_FACT_VERIFIER_ENABLED: bool = True
+    STRANDS_FACT_VERIFIER_TIMEOUT_S: float = 12.0
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
