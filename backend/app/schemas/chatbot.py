@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.config.settings import get_settings
@@ -49,6 +49,7 @@ class ChatMessageResponse(BaseModel):
     latency_ms: int | None = None
     status: str
     created_at: datetime
+    cache_telemetry: dict[str, Any] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

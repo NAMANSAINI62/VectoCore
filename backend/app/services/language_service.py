@@ -91,7 +91,8 @@ _HINGLISH_MARKERS = {
     "kya", "hai", "hain", "hota", "hoti", "hote", "kaise", "kar", "karo", "kare", "karein",
     "karte", "karta", "karti", "sakta", "sakti", "hoon", "hu", "batao", "btao", "samjhao",
     "mujhe", "apne", "apni", "mein", "ke", "ki", "ka", "ko", "se", "aur", "fayde", "faede",
-    "kyon", "kyu", "nahi", "nhi", "chahiye", "ye", "yeh", "woh",
+    "kyon", "kyu", "nahi", "nhi", "chahiye", "ye", "yeh", "woh", "farq", "fark", "antar",
+    "matlab", "bataiye", "samjhaiye", "wala", "wali", "wale", "tum", "mera", "meri", "mere",
 }
 
 

@@ -213,43 +213,27 @@ class SemanticCacheEngine:
             logger.debug("Using default cache settings: %s", exc)
         return DEFAULT_SIMILARITY_THRESHOLD, DEFAULT_CACHE_TTL_HOURS
 
-    async def lookup(
+    async def lookup_exact(
         self,
         query: str,
         provider: str,
         model: str,
         *,
         conversation_language_preference: str | None = None,
-        use_llm_judge: bool = True,
         system_prompt_version: str = SYSTEM_PROMPT_VERSION,
         generation_params: str = "default",
-    ) -> CacheLookupResult:
-        """Execute exact lookup, language-filtered semantic lookup, and intent validation."""
+    ) -> CacheLookupResult | None:
+        """Fast L1 Redis exact-match lookup only (zero LLM or embedding calls)."""
         t0 = time.perf_counter()
-
         resolution = resolve_response_language(
             query,
             conversation_language_preference=conversation_language_preference,
         )
         eff_lang = resolution.effective_response_language
-        clean_query = resolution.clean_query_for_cache
-        normalized = normalize_query_for_cache(clean_query)
-
+        normalized = normalize_query_for_cache(resolution.clean_query_for_cache)
         if not normalized:
-            return CacheLookupResult(
-                hit=False,
-                cache_type="miss",
-                similarity_score=0.0,
-                lookup_latency_ms=max(1, int((time.perf_counter() - t0) * 1000)),
-                detected_language=resolution.input_language,
-                requested_language=eff_lang,
-                effective_response_language=eff_lang,
-                input_language=resolution.input_language,
-                language_policy=resolution.language_policy,
-                cache_source="LLM API",
-            )
+            return None
 
-        # 1. L1 exact cache lookup
         exact_key = compute_exact_cache_key(
             self.owner_id,
             provider,
@@ -300,6 +284,55 @@ class SemanticCacheEngine:
                     )
         except Exception as exc:
             logger.warning("Exact cache lookup failed gracefully: %s", exc)
+        return None
+
+    async def lookup(
+        self,
+        query: str,
+        provider: str,
+        model: str,
+        *,
+        conversation_language_preference: str | None = None,
+        use_llm_judge: bool = True,
+        system_prompt_version: str = SYSTEM_PROMPT_VERSION,
+        generation_params: str = "default",
+    ) -> CacheLookupResult:
+        """Execute exact lookup, language-filtered semantic lookup, and intent validation."""
+        t0 = time.perf_counter()
+
+        resolution = resolve_response_language(
+            query,
+            conversation_language_preference=conversation_language_preference,
+        )
+        eff_lang = resolution.effective_response_language
+        clean_query = resolution.clean_query_for_cache
+        normalized = normalize_query_for_cache(clean_query)
+
+        if not normalized:
+            return CacheLookupResult(
+                hit=False,
+                cache_type="miss",
+                similarity_score=0.0,
+                lookup_latency_ms=max(1, int((time.perf_counter() - t0) * 1000)),
+                detected_language=resolution.input_language,
+                requested_language=eff_lang,
+                effective_response_language=eff_lang,
+                input_language=resolution.input_language,
+                language_policy=resolution.language_policy,
+                cache_source="LLM API",
+            )
+
+        # 1. L1 exact cache lookup
+        exact_result = await self.lookup_exact(
+            query,
+            provider,
+            model,
+            conversation_language_preference=conversation_language_preference,
+            system_prompt_version=system_prompt_version,
+            generation_params=generation_params,
+        )
+        if exact_result is not None and exact_result.hit:
+            return exact_result
 
         # 2. L2 SEMANTIC VECTOR RETRIEVAL (SQL-ranked across 100% of active entries for effective_response_language)
         threshold, _ = await self._get_user_settings()
@@ -607,6 +640,7 @@ class SemanticCacheEngine:
         rejected_candidates_snapshot: list[dict[str, Any]] | None = None,
         returned_response_snapshot: str | None = None,
         validation_explanation: str | None = None,
+        fact_verification: dict[str, Any] | None = None,
         error_type: str | None = None,
         error_message: str | None = None,
     ) -> None:
@@ -642,6 +676,7 @@ class SemanticCacheEngine:
             rejected_candidates_snapshot=rejected_candidates_snapshot if cache_status in ("semantic_hit", "miss") else None,
             returned_response_snapshot=returned_response_snapshot if cache_status == "semantic_hit" else None,
             validation_explanation=validation_explanation if cache_status in ("semantic_hit", "miss", "blocked", "fetch") else None,
+            fact_verification=fact_verification if cache_status == "fetch" else None,
             provider=provider,
             model=model,
             input_tokens=input_tokens,
