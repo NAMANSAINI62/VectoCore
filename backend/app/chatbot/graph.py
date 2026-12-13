@@ -20,6 +20,7 @@ from app.chatbot.nodes import (
     tools_stage,
     validate_generated_response_language,
     validate_request,
+    verify_facts,
 )
 from app.chatbot.state import ChatState
 
@@ -33,6 +34,7 @@ def build_chat_graph():
     graph.add_node("select_prompt_configuration", select_prompt_configuration)
     graph.add_node("tools_stage", tools_stage)
     graph.add_node("generate_response", generate_response)
+    graph.add_node("verify_facts", verify_facts)
     graph.add_node("process_response", process_response)
     graph.add_node("persist_response", persist_response)
 
@@ -49,7 +51,8 @@ def build_chat_graph():
     )
     graph.add_edge("select_prompt_configuration", "tools_stage")
     graph.add_edge("tools_stage", "generate_response")
-    graph.add_edge("generate_response", "process_response")
+    graph.add_edge("generate_response", "verify_facts")
+    graph.add_edge("verify_facts", "process_response")
     graph.add_edge("process_response", "persist_response")
     graph.add_edge("persist_response", END)
     return graph.compile()
@@ -75,4 +78,5 @@ __all__ = [
     "tools_stage",
     "validate_generated_response_language",
     "validate_request",
+    "verify_facts",
 ]

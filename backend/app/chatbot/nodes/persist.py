@@ -138,6 +138,7 @@ async def persist_response(state: ChatState) -> dict[str, Any]:
                 current_query=state["message"],
                 rejected_candidates_snapshot=lookup.rejected_candidates_snapshot if lookup else None,
                 validation_explanation=telemetry_explanation,
+                fact_verification=state.get("fact_verification"),
             )
         except Exception:
             try:

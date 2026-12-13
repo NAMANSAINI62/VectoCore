@@ -104,21 +104,58 @@ _CITATION_ARTIFACT_RE = re.compile(
     re.IGNORECASE,
 )
 _UNTRUSTED_WRAPPER_BLOCK_RE = re.compile(
-    r"<untrusted_tool_output[^>]*>.*?</untrusted_tool_output>\s*",
+    r"<untrusted_[a-z0-9_]*[^>]*>.*?</untrusted_[a-z0-9_]*>\s*",
     re.IGNORECASE | re.DOTALL,
+)
+_ORPHAN_UNTRUSTED_TAG_RE = re.compile(
+    r"</?untrusted_[a-z0-9_]*[^>]*>\s*",
+    re.IGNORECASE,
+)
+_ECHOED_MCP_PROMPT_BLOCK_RE = re.compile(
+    r"\[LIVE\s+(?:MCP\s+TOOL\s+RESULTS|WEB\s+SEARCH\s+UNAVAILABLE)[^\n]*\].*?"
+    r"(?:</untrusted_[a-z0-9_]*>\s*)+",
+    re.IGNORECASE | re.DOTALL,
+)
+_ECHOED_MCP_HEADER_LINES_RE = re.compile(
+    r"(?:^|\n)\s*(?:\[LIVE\s+(?:MCP\s+TOOL\s+RESULTS|WEB\s+SEARCH\s+UNAVAILABLE)[^\n]*\]"
+    r"|FRESHNESS_STATUS\s*:[^\n]*"
+    r"|NEWEST_SOURCE_DATE\s*:[^\n]*"
+    r"|CRITICAL\s*:\s*Live\s+web\s+results\s+are\s+ALREADY\s+provided[^\n]*)\s*",
+    re.IGNORECASE,
+)
+_SIMULATED_TOOL_PREAMBLE_RE = re.compile(
+    r"^\s*(?:I(?:'ll| will| am going to)\s+(?:search|look\s+up|check|research|fetch)[^\n]*\n+)?"
+    r"(?:\s*(?:(?:\[S\d+\]\s*)?(?:web_search|web_fetch|fetch_url|search)\s*:[^\n]*\n+"
+    r"|[a-z0-9-]+(?:\.[a-z0-9-]+)+\s*:[^\n]*\n+))+",
+    re.IGNORECASE,
+)
+_SIMULATED_TRANSITION_RE = re.compile(
+    r"^\s*Based\s+on\s+the\s+(?:retrieved|search)\s+(?:sources|results)[^.\n]*\.\s*",
+    re.IGNORECASE,
 )
 _UNTRUSTED_HEADER_LINE_RE = re.compile(
     r"^\[UNTRUSTED DATA ONLY[^\n]*\]\s*(?:\{.*?\}\s*)?",
     re.IGNORECASE | re.DOTALL,
 )
+_COVERAGE_REPORT_RE = re.compile(
+    r"\n*(?:#{1,4}\s*)?(?:\*\*)?Coverage Report(?:\*\*)?\s*\n.*?(?=\n*(?:#{1,4}\s*)?(?:\*\*)?(?:Sources|Source List)(?:\*\*)?\b|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _sanitize_model_artifacts(text: str, *, used_live_mcp: bool = False) -> str:
-    """Strip echoed tool-wrapper markers and leaked empty citation placeholders."""
+    """Strip echoed tool-wrapper blocks, simulated tool-call preambles, and leaked citation placeholders."""
     if not text:
         return text
-    cleaned = _UNTRUSTED_WRAPPER_BLOCK_RE.sub("", text)
+    cleaned = _ECHOED_MCP_PROMPT_BLOCK_RE.sub("\n", text)
+    cleaned = _UNTRUSTED_WRAPPER_BLOCK_RE.sub("", cleaned)
+    cleaned = _ORPHAN_UNTRUSTED_TAG_RE.sub("", cleaned)
+    cleaned = _ECHOED_MCP_HEADER_LINES_RE.sub("\n", cleaned)
     cleaned = _UNTRUSTED_HEADER_LINE_RE.sub("", cleaned).strip()
+    cleaned = _SIMULATED_TOOL_PREAMBLE_RE.sub("", cleaned).strip()
+    cleaned = _SIMULATED_TRANSITION_RE.sub("", cleaned).strip()
+    cleaned = _COVERAGE_REPORT_RE.sub("\n\n", cleaned).strip()
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     if used_live_mcp:
         return cleaned
     cleaned = _CITATION_ARTIFACT_RE.sub("", cleaned)
@@ -200,8 +237,16 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
     mem_summary_block = (state.get("memory_summary_block") or "").strip()
     if mem_summary_block:
         system_blocks.append(mem_summary_block)
-    system_blocks.append(build_tier_response_policy(tier))
     clean_history = [m for m in raw_history if not isinstance(m, SystemMessage)]
+    if mem_summary_block or clean_history:
+        system_blocks.append(
+            "MEMORY RELEVANCE POLICY: Prior conversation memory and user project facts are provided strictly for "
+            "questions that explicitly ask about or depend on earlier turns. If the user's current question is a "
+            "standalone general, technical, or factual topic (such as explaining a technology or writing generic code), "
+            "answer ONLY the current question cleanly without injecting unrelated prior project names, budgets, SLAs, "
+            "or personal details from memory."
+        )
+    system_blocks.append(build_tier_response_policy(tier))
     extra_system_context = "\n\n" + "\n\n".join(system_blocks)
 
     full_text = ""
@@ -354,7 +399,9 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
     elif out_verdict.effective_decision == Decision.REDACT and out_verdict.redacted_content is not None:
         full_text = out_verdict.redacted_content
 
-    writer({"event": "content.delta", "data": full_text})
+    defer_stream = bool(used_live_mcp and not output_blocked and settings.STRANDS_FACT_VERIFIER_ENABLED)
+    if not defer_stream:
+        writer({"event": "content.delta", "data": full_text})
 
     metadata = usage_handler.usage_metadata
     usage: dict[str, Any] = {}
@@ -384,4 +431,5 @@ async def generate_response(state: ChatState) -> dict[str, Any]:
         "switched_from": switched_from,
         "switch_reason": switch_reason,
         "research_stats": research_stats,
+        "pending_stream_content": defer_stream,
     }

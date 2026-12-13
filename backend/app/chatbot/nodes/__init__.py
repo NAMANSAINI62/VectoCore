@@ -12,6 +12,7 @@ from app.chatbot.nodes.persist import persist_response, process_response
 from app.chatbot.nodes.prompt import SYSTEM_PROMPT, select_prompt_configuration
 from app.chatbot.nodes.tools import _detect_live_tool_calls, decide_live_tool_calls, tools_stage
 from app.chatbot.nodes.validate import validate_request
+from app.chatbot.nodes.verify import verify_facts
 
 __all__ = [
     "SYSTEM_PROMPT",
@@ -29,4 +30,5 @@ __all__ = [
     "tools_stage",
     "validate_generated_response_language",
     "validate_request",
+    "verify_facts",
 ]

@@ -55,3 +55,5 @@ class ChatState(TypedDict, total=False):
     language_valid: bool
     output_blocked: bool
     output_reason_category: str | None
+    pending_stream_content: bool
+    fact_verification: dict[str, Any] | None

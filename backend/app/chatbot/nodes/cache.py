@@ -10,7 +10,11 @@ from langgraph.config import get_stream_writer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chatbot.freshness import detect_target_period
-from app.chatbot.nodes.tools import decide_live_tool_calls, is_personal_or_project_query
+from app.chatbot.nodes.tools import (
+    _detect_live_tool_calls,
+    decide_live_tool_calls,
+    is_personal_or_project_query,
+)
 from app.chatbot.state import ChatState
 from app.guardrails.schemas import Decision
 from app.guardrails.service import get_guardrails_service
@@ -96,68 +100,88 @@ async def check_cache(state: ChatState) -> dict[str, Any]:
             "memory_tokens": int(state.get("memory_tokens", 0)),
         }
 
-        # Autonomous LLM-driven tool routing (explicit URLs + Pydantic structured output; zero brittle keyword regexes)
-        live_calls = await decide_live_tool_calls(
-            lookup_query,
-            history=state.get("history"),
-            summary_block=state.get("memory_summary_block", ""),
-            active_model=state.get("model"),
-        )
-        if live_calls:
-            tool_names = ", ".join(sorted({str(c.get("name", "")) for c in live_calls if c.get("name")}))
-            return {
-                "is_cached": False,
-                "skip_cache": True,
-                "used_live_mcp": True,
-                "cache_writable": False,
-                "tool_calls": live_calls,
-                "fetch_reason": f"Live MCP tool ({tool_names}) fetched real-time web data.",
-                "cache_lookup": None,
-                **base_lang_state,
-            }
-
-        # Condition 3 stale-cache guard: time-sensitive queries never hit or pollute the 48h semantic cache
-        if (
+        engine: SemanticCacheEngine | None = None
+        is_explicit_url = bool(_detect_live_tool_calls(lookup_query))
+        is_time_sensitive = (
             not is_personal_or_project_query(lookup_query)
             and detect_target_period(lookup_query, datetime.now(timezone.utc).date()).is_time_sensitive
-        ):
-            _emit_cache_telemetry(
-                writer,
-                hit=False,
-                cache_type="miss",
-                cache_source="LLM API",
-                extra=mem_telemetry_extra,
-            )
-            return {
-                "is_cached": False,
-                "skip_cache": True,
-                "cache_writable": False,
-                "cache_lookup": None,
-                **base_lang_state,
-            }
-
-        # Reply-specific follow-ups bypass global cache lookup & storage, logging cleanly as `miss`.
-        if state.get("memory_active", False) and not state.get("cache_writable", True):
-            _emit_cache_telemetry(
-                writer,
-                hit=False,
-                cache_type="miss",
-                cache_source="LLM API",
-                extra=mem_telemetry_extra,
-            )
-            return {
-                "is_cached": False,
-                "cache_lookup": None,
-                **base_lang_state,
-            }
-
-        engine = SemanticCacheEngine(db, user_id)
-        lookup = await engine.lookup(
-            query=lookup_query,
-            provider=state["provider"],
-            model=state["model"],
-            conversation_language_preference=conv_pref,
         )
+        can_check_global_cache = not (state.get("memory_active", False) and not state.get("cache_writable", True))
+
+        # Fast-path L1 Exact Redis pre-check BEFORE calling the tool-router LLM (~18ms instead of 15-20s!)
+        lookup: Any = None
+        if can_check_global_cache and not is_explicit_url and not is_time_sensitive:
+            engine = SemanticCacheEngine(db, user_id)
+            exact_hit = await engine.lookup_exact(
+                query=lookup_query,
+                provider=state["provider"],
+                model=state["model"],
+                conversation_language_preference=conv_pref,
+            )
+            if exact_hit is not None and exact_hit.hit:
+                lookup = exact_hit
+
+        if lookup is None:
+            # Autonomous LLM-driven tool routing (explicit URLs + Pydantic structured output; zero brittle keyword regexes)
+            live_calls = await decide_live_tool_calls(
+                lookup_query,
+                history=state.get("history"),
+                summary_block=state.get("memory_summary_block", ""),
+                active_model=state.get("model"),
+            )
+            if live_calls:
+                tool_names = ", ".join(sorted({str(c.get("name", "")) for c in live_calls if c.get("name")}))
+                return {
+                    "is_cached": False,
+                    "skip_cache": True,
+                    "used_live_mcp": True,
+                    "cache_writable": False,
+                    "tool_calls": live_calls,
+                    "fetch_reason": f"Live MCP tool ({tool_names}) fetched real-time web data.",
+                    "cache_lookup": None,
+                    **base_lang_state,
+                }
+
+            # Condition 3 stale-cache guard: time-sensitive queries never hit or pollute the 48h semantic cache
+            if is_time_sensitive:
+                _emit_cache_telemetry(
+                    writer,
+                    hit=False,
+                    cache_type="miss",
+                    cache_source="LLM API",
+                    extra=mem_telemetry_extra,
+                )
+                return {
+                    "is_cached": False,
+                    "skip_cache": True,
+                    "cache_writable": False,
+                    "cache_lookup": None,
+                    **base_lang_state,
+                }
+
+            # Reply-specific follow-ups bypass global cache lookup & storage, logging cleanly as `miss`.
+            if not can_check_global_cache:
+                _emit_cache_telemetry(
+                    writer,
+                    hit=False,
+                    cache_type="miss",
+                    cache_source="LLM API",
+                    extra=mem_telemetry_extra,
+                )
+                return {
+                    "is_cached": False,
+                    "cache_lookup": None,
+                    **base_lang_state,
+                }
+
+            if engine is None:
+                engine = SemanticCacheEngine(db, user_id)
+            lookup = await engine.lookup(
+                query=lookup_query,
+                provider=state["provider"],
+                model=state["model"],
+                conversation_language_preference=conv_pref,
+            )
 
         if lookup.hit:
             _emit_cache_telemetry(
@@ -168,7 +192,12 @@ async def check_cache(state: ChatState) -> dict[str, Any]:
                 similarity_score=lookup.similarity_score,
                 lookup_latency_ms=lookup.lookup_latency_ms,
                 saved_tokens=lookup.input_tokens + lookup.output_tokens,
-                extra=_lookup_lang_fields(lookup),
+                extra={
+                    **mem_telemetry_extra,
+                    **_lookup_lang_fields(lookup),
+                    "matched_query": lookup.matched_query,
+                    "current_query": state["message"],
+                },
             )
             writer({"event": "content.delta", "data": lookup.response})
 
@@ -227,7 +256,10 @@ async def check_cache(state: ChatState) -> dict[str, Any]:
             cache_source="LLM API",
             similarity_score=lookup.similarity_score,
             lookup_latency_ms=lookup.lookup_latency_ms,
-            extra=_lookup_lang_fields(lookup),
+            extra={
+                **mem_telemetry_extra,
+                **_lookup_lang_fields(lookup),
+            },
         )
         return {
             "is_cached": False,
