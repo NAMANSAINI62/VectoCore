@@ -23,7 +23,7 @@ export type MessageTimelineScrubberProps = {
 const IDLE_TICK_WIDTH = 10;
 const ACTIVE_TICK_WIDTH = 15;
 const HOVER_TICK_WIDTH = 20;
-const PREVIEW_ESTIMATED_HEIGHT = 96;
+const PREVIEW_ESTIMATED_HEIGHT = 112;
 
 /** Strip markdown syntax into crisp inline preview text (matching Codex/Pixlpin snippet flattening). */
 export function flattenMarkdownSnippet(raw: string): string {
@@ -44,8 +44,8 @@ export function flattenMarkdownSnippet(raw: string): string {
 
 /**
  * Interactive Vertical Tick-Mark Conversation Scrubber:
- * - Left-aligned vertical ruler of calm turn ticks (simple highlight on hover/active, no wave bulge)
- * - Scrubbing displays a flat, minimal inline preview beside the hovered tick (no bubble/shadow)
+ * - Right-aligned vertical ruler of calm turn ticks (ticks grow leftward on hover/active)
+ * - Scrubbing displays a flat, minimal inline preview to the left of the hovered tick
  * - Clicking any tick or its preview jumps straight to that turn in the chat stream
  */
 export const MessageTimelineScrubber = memo(function MessageTimelineScrubber({
@@ -123,17 +123,17 @@ export const MessageTimelineScrubber = memo(function MessageTimelineScrubber({
       ref={railRef}
       onMouseLeave={scheduleClose}
       onMouseMove={(e) => {
-        // Track vertical scrubbing smoothly anywhere along the left hit corridor
+        // Track vertical scrubbing smoothly anywhere along the right hit corridor
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.scrubberHit === '1') {
           updateHoverAtClientY(e.clientY);
         }
       }}
       aria-label="Conversation message timeline scrubber"
-      className="hidden sm:flex flex-col items-start justify-center absolute left-2.5 top-1/2 -translate-y-1/2 z-30 py-2 pr-3 select-none"
+      className="hidden lg:flex flex-col items-end justify-center absolute right-2.5 top-1/2 -translate-y-1/2 z-30 py-2 pl-3 pr-0 select-none"
       data-scrubber-hit="1"
     >
       <div
-        className="flex flex-col items-start max-h-[64vh] overflow-y-auto custom-scrollbar pr-1"
+        className="flex flex-col items-end max-h-[64vh] overflow-y-auto custom-scrollbar pl-1"
         data-scrubber-hit="1"
       >
         {turns.map((turn, idx) => {
@@ -158,7 +158,7 @@ export const MessageTimelineScrubber = memo(function MessageTimelineScrubber({
               onMouseEnter={(e) => updateHoverAtClientY(e.clientY, idx)}
               onFocus={() => updateHoverAtClientY(0, idx)}
               onClick={() => onSelectTurn(turn)}
-              className="group flex items-center justify-start py-[3.5px] pr-2 text-left cursor-pointer focus:outline-none"
+              className="group flex items-center justify-end py-[3.5px] pl-2 pr-0 text-right cursor-pointer focus:outline-none"
             >
               <span
                 style={{ width: `${widthPx}px` }}
@@ -175,19 +175,28 @@ export const MessageTimelineScrubber = memo(function MessageTimelineScrubber({
         })}
       </div>
 
-      {/* Clean Flat Hover Preview (no index, no drop shadow/bubble, sits in left gutter) */}
+      {/* Clean Flat Hover Preview (opens to the left of right-edge ticks) */}
       {hoveredTurn && (
         <div
           onMouseEnter={clearLeaveTimer}
           onMouseLeave={scheduleClose}
           style={{ top: `${cardTopPx}px` }}
-          className="absolute left-[30px] z-40 w-[230px] sm:w-[256px] max-w-[calc(100vw-8rem)] transition-[top] duration-150 ease-out"
+          className="absolute right-[30px] z-40 w-[230px] sm:w-[256px] max-w-[calc(100vw-8rem)] transition-[top] duration-150 ease-out"
         >
           <button
             type="button"
             onClick={() => onSelectTurn(hoveredTurn)}
             className="w-full text-left rounded-[10px] border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-[var(--card-foreground)] transition-colors hover:border-[var(--accent)] cursor-pointer"
           >
+            <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-mono text-[var(--muted-foreground)]">
+              <span>
+                Turn {hoveredTurn.index + 1} / {turns.length}
+              </span>
+              {hoveredTurn.isStreaming && (
+                <span className="text-[var(--accent)]">Streaming</span>
+              )}
+            </div>
+
             <div className="text-[12.5px] font-semibold leading-snug text-[var(--foreground)] line-clamp-2 break-words">
               {hoveredTurn.prompt}
             </div>

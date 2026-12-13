@@ -32,6 +32,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Gemini',
   cohere: 'Cohere',
   nvidia: 'NVIDIA',
+  azure: 'Azure',
 };
 
 type TierKey = 'deep_research' | 'balanced' | 'fast';
@@ -65,6 +66,9 @@ function getProviderIcon(provider: string) {
   }
   if (provider === 'gemini') {
     return <Sparkles className="h-3.5 w-3.5 text-sky-500" />;
+  }
+  if (provider === 'azure') {
+    return <Sparkles className="h-3.5 w-3.5 text-blue-500" />;
   }
   return <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />;
 }
@@ -304,17 +308,17 @@ export function ModelSelector({
                         onClose();
                       }
                     }}
-                    className={`flex h-[44px] w-full items-center justify-between rounded-xl px-3 text-left border transition-colors ${
+                    className={`group flex min-h-[48px] w-full items-center justify-between rounded-xl px-3 py-2 text-left border transition-all duration-150 ease-out ${
                       isSelected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)] shadow-xs'
                         : isHighlighted
-                        ? 'border-[var(--border)] bg-[var(--background)]/75 text-[var(--foreground)]'
-                        : 'border-transparent bg-[var(--background)]/45 text-[var(--foreground)] hover:bg-[var(--background)]/75 hover:border-[var(--border)]'
-                    } ${!isConfigured ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'}`}
+                        ? 'border-[var(--accent)]/45 bg-[var(--accent)]/[0.08] text-[var(--foreground)] shadow-xs -translate-y-[1px]'
+                        : 'border-transparent bg-[var(--background)]/45 text-[var(--foreground)] hover:bg-[var(--accent)]/[0.08] hover:border-[var(--accent)]/45 hover:shadow-xs hover:-translate-y-[1px]'
+                    } ${!isConfigured ? 'opacity-45 cursor-not-allowed hover:translate-y-0 hover:shadow-none' : 'cursor-pointer'}`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-transform duration-150 group-hover:scale-105"
                         style={{
                           background: 'color-mix(in srgb, var(--card) 80%, transparent)',
                           borderColor: 'var(--border)',
@@ -322,11 +326,11 @@ export function ModelSelector({
                       >
                         {getProviderIcon(m.provider)}
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold truncate text-[12.5px] leading-tight text-[var(--foreground)]">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-semibold truncate text-[12.5px] leading-snug text-[var(--foreground)] transition-colors duration-150 group-hover:text-[var(--accent)]">
                           {m.name}
                         </div>
-                        <div className="text-[10px] text-[var(--muted-foreground)] truncate leading-tight">
+                        <div className="text-[11px] text-[var(--muted-foreground)] truncate leading-snug">
                           {formatProviderLabel(m.provider)} · {tierLabel}
                         </div>
                       </div>
@@ -370,22 +374,28 @@ export function ModelSelector({
                       clearHoverTimer();
                       setActivePane(tier.key);
                     }}
-                    className={`flex h-[36px] w-full items-center justify-between rounded-xl px-2 text-left text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                    className={`group flex h-[36px] w-full items-center justify-between rounded-xl px-2 text-left text-[11.5px] font-medium border transition-all duration-150 ease-out cursor-pointer ${
                       isActive
-                        ? 'border-[var(--border)] bg-[var(--background)]/75 text-[var(--foreground)] font-semibold shadow-sm'
+                        ? 'border-[var(--accent)]/45 bg-[var(--accent)]/12 text-[var(--foreground)] font-semibold shadow-xs'
                         : isSelectedInTier
-                        ? 'border-[var(--border)]/70 bg-[var(--background)]/45 text-[var(--foreground)]'
-                        : 'border-transparent bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--background)]/55 hover:text-[var(--foreground)]'
+                        ? 'border-[var(--border)]/70 bg-[var(--background)]/45 text-[var(--foreground)] hover:border-[var(--accent)]/40 hover:bg-[var(--accent)]/[0.08] hover:translate-x-0.5'
+                        : 'border-transparent bg-transparent text-[var(--muted-foreground)] hover:border-[var(--accent)]/35 hover:bg-[var(--accent)]/[0.08] hover:text-[var(--foreground)] hover:translate-x-0.5'
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <span className="shrink-0">{getPaneIcon(tier.key)}</span>
+                      <span className="shrink-0 transition-transform duration-150 group-hover:scale-110">{getPaneIcon(tier.key)}</span>
                       <span className="truncate">{tier.shortLabel}</span>
                     </span>
                     <span className="flex items-center gap-1 shrink-0 text-[var(--muted-foreground)]">
                       {isSelectedInTier && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
                       <span className="text-[10px] tabular-nums">{list.length}</span>
-                      <ChevronRight className="h-3 w-3 opacity-70" />
+                      <ChevronRight
+                        className={`h-3 w-3 transition-all duration-150 ${
+                          isActive
+                            ? 'translate-x-0.5 opacity-100 text-[var(--accent)]'
+                            : 'opacity-65 group-hover:translate-x-0.5 group-hover:opacity-100 group-hover:text-[var(--accent)]'
+                        }`}
+                      />
                     </span>
                   </button>
                 );
@@ -421,19 +431,19 @@ export function ModelSelector({
                               onClose();
                             }
                           }}
-                          className={`flex h-[44px] w-full items-center justify-between rounded-xl px-3 text-left border transition-colors ${
+                          className={`group flex min-h-[48px] w-full items-center justify-between rounded-xl px-3 py-2 text-left border transition-all duration-150 ease-out ${
                             isSelected
-                              ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)] font-semibold'
-                              : 'border-[var(--border)]/70 bg-[var(--background)]/55 text-[var(--foreground)] hover:bg-[var(--background)]/85 hover:border-[var(--border)]'
-                          } ${!isConfigured ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'}`}
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)] font-semibold shadow-xs'
+                              : 'border-[var(--border)]/70 bg-[var(--background)]/55 text-[var(--foreground)] hover:border-[var(--accent)]/50 hover:bg-[var(--accent)]/[0.08] hover:shadow-sm hover:-translate-y-[1px]'
+                          } ${!isConfigured ? 'opacity-45 cursor-not-allowed hover:translate-y-0 hover:shadow-none hover:border-[var(--border)]/70 hover:bg-[var(--background)]/55' : 'cursor-pointer'}`}
                         >
-                          <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
-                            <span className="shrink-0">{getProviderIcon(m.provider)}</span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[12.5px] font-medium truncate leading-tight text-[var(--foreground)]">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1 pr-2">
+                            <span className="shrink-0 transition-transform duration-150 group-hover:scale-110">{getProviderIcon(m.provider)}</span>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="text-[12.5px] font-medium truncate leading-snug text-[var(--foreground)] transition-colors duration-150 group-hover:text-[var(--accent)]">
                                 {m.name}
                               </div>
-                              <div className="text-[10px] text-[var(--muted-foreground)] truncate leading-tight">
+                              <div className="text-[11px] text-[var(--muted-foreground)] truncate leading-snug">
                                 {formatProviderLabel(m.provider)}
                                 {!isConfigured ? ' · Unconfigured' : ''}
                               </div>

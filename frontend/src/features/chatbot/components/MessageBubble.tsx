@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -9,17 +9,21 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Globe,
   LoaderCircle,
   Pause,
+  Pencil,
+  RotateCcw,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
   Volume2,
-  Zap,
 } from 'lucide-react';
 import type { Message } from '../chatStream';
-import { ResponseLoadingBar } from './ResponseLoadingBar';
+import { buildMessageExecutionView } from '../executionTrace';
+import {
+  ExecutionTraceCard,
+  useTraceReplay,
+} from '@/components/execution/ExecutionTraceCard';
 
 const CITATION_DEF_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)[\]\u3011]([^\n]*)/gi;
 const INLINE_CITATION_RE = /[[\u3010](S\d+(?:-(?:SITE|WEB))?)(?:\s+["“]([^"”\n]{4,180})["”])?[\]\u3011](?!\()/gi;
@@ -230,6 +234,66 @@ const SourcesAccordion = memo(function SourcesAccordion({ sources }: { sources: 
   );
 });
 
+function extractPlainText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractPlainText).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractPlainText(node.props.children);
+  }
+  return '';
+}
+
+const CodeBlock = memo(function CodeBlock({ children }: { children: ReactNode }) {
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  let language = 'code';
+  if (isValidElement<{ className?: string }>(children)) {
+    const match = /language-([a-z0-9_+#-]+)/i.exec(children.props.className || '');
+    if (match?.[1]) {
+      language = match[1].toLowerCase();
+    }
+  }
+  const rawCode = extractPlainText(children).replace(/\n$/, '');
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(rawCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  return (
+    <div className="my-3.5 w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code-bg)]">
+      <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--muted)]/60 px-3.5 py-1.5 text-[11px] font-medium text-[var(--muted-foreground)]">
+        <span className="font-mono uppercase tracking-wider">{language}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopyCode()}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] transition hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer"
+        >
+          {copiedCode ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-500" />
+              <span className="text-emerald-600">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="!my-0 !rounded-none !border-0 !bg-transparent p-4 overflow-x-auto custom-scrollbar text-[13px] leading-relaxed text-[var(--code-text)]">
+        {children}
+      </pre>
+    </div>
+  );
+});
+
 const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
   const { processed, sources } = useMemo(() => {
     const parsed = splitSourcesSection(content);
@@ -258,7 +322,7 @@ const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }
                   target="_blank"
                   rel="noopener noreferrer"
                   title={pillTooltip(href)}
-                  className="inline-flex h-[18px] min-w-[18px] items-center justify-center px-1 mx-0.5 rounded-full border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold !no-underline text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors align-baseline"
+                  className="inline-flex h-[19px] min-w-[19px] items-center justify-center px-1.5 ml-1 mr-0.5 rounded-full border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold !no-underline text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors align-baseline"
                   {...props}
                 >
                   {citeNum}
@@ -278,6 +342,14 @@ const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }
               </a>
             );
           },
+          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+          table: ({ children, ...props }) => (
+            <div className="my-3.5 w-full overflow-x-auto rounded-xl border border-[var(--border)] custom-scrollbar">
+              <table className="w-full border-collapse text-left text-[13.5px] leading-[1.55]" {...props}>
+                {children}
+              </table>
+            </div>
+          ),
         }}
       >
         {processed}
@@ -292,16 +364,20 @@ export type MessageBubbleProps = {
   highlighted: boolean;
   sending: boolean;
   elapsedMs: number;
-  expectedMs?: number;
+  fallbackModel?: string;
   copied: boolean;
   liked?: 'up' | 'down';
   bookmarked: boolean;
   ttsLoading: boolean;
   playing: boolean;
+  isLastAssistant?: boolean;
+  onStop?: () => void;
   onCopy: (item: Message) => void;
   onToggleLike: (id: string, dir: 'up' | 'down') => void;
   onToggleBookmark: (id: string) => void;
   onToggleSpeech: (item: Message) => void;
+  onRegenerate?: (item: Message) => void;
+  onEditPrompt?: (item: Message) => void;
   registerTurnRef?: (el: HTMLDivElement | null) => void;
 };
 
@@ -310,27 +386,83 @@ export function MessageBubble({
   highlighted,
   sending,
   elapsedMs,
-  expectedMs,
+  fallbackModel,
   copied,
   liked,
   bookmarked,
   ttsLoading,
   playing,
+  isLastAssistant = false,
+  onStop,
   onCopy,
   onToggleLike,
   onToggleBookmark,
   onToggleSpeech,
+  onRegenerate,
+  onEditPrompt,
   registerTurnRef,
 }: MessageBubbleProps) {
+  const isLiveAssistant = item.role === 'assistant' && sending && isLastAssistant;
+  // Always auto-collapsed once generation finishes (during live streaming `collapsed` is forced false below)
+  const [traceCollapsed, setTraceCollapsed] = useState(true);
+  const wasLiveRef = useRef(isLiveAssistant);
+
+  useEffect(() => {
+    if (wasLiveRef.current && !isLiveAssistant) {
+      setTraceCollapsed(true);
+    }
+    wasLiveRef.current = isLiveAssistant;
+  }, [isLiveAssistant]);
+
+  useEffect(() => {
+    if (!isLastAssistant) {
+      setTraceCollapsed(true);
+    }
+  }, [isLastAssistant]);
+
+  const executionView = useMemo(
+    () =>
+      item.role === 'assistant'
+        ? buildMessageExecutionView(item, isLiveAssistant, elapsedMs, fallbackModel)
+        : null,
+    [item, isLiveAssistant, elapsedMs, fallbackModel],
+  );
+
+  const { replaying, startReplay, replayOverlay } = useTraceReplay(executionView?.steps ?? null, {
+    resetKey: item.id,
+    stepIntervalMs: 480,
+    disabled: isLiveAssistant,
+  });
+
+  const handleReplayTrace = useCallback(() => {
+    setTraceCollapsed(false);
+    startReplay();
+  }, [startReplay]);
+
+  const activeTraceView = useMemo(() => {
+    if (!executionView) return null;
+    return replayOverlay ? { ...executionView, ...replayOverlay } : executionView;
+  }, [executionView, replayOverlay]);
   return (
     <div
       ref={registerTurnRef}
-      className={`w-full scroll-mt-4 rounded-2xl transition-shadow duration-300 ${
+      className={`message-enter w-full scroll-mt-4 rounded-2xl transition-shadow duration-300 ${
         highlighted ? 'ring-2 ring-[var(--accent)]/40 ring-offset-4 ring-offset-transparent' : ''
       }`}
     >
       {item.role === 'user' && (
-        <div className="flex w-full items-center justify-end gap-2.5">
+        <div className="group/user flex w-full items-center justify-end gap-2">
+          {onEditPrompt && !sending && (
+            <button
+              type="button"
+              onClick={() => onEditPrompt(item)}
+              title="Edit & resend prompt"
+              aria-label="Edit prompt"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--muted-foreground)] opacity-0 transition group-hover/user:opacity-100 focus:opacity-100 hover:border-[var(--border)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
           <div className="max-w-[82%] rounded-2xl bg-[var(--accent)] px-4 py-2.5 font-sans text-[15px] leading-[1.6] text-[var(--accent-foreground)] shadow-xs">
             <p className="whitespace-pre-wrap break-words">{item.content}</p>
           </div>
@@ -348,47 +480,53 @@ export function MessageBubble({
               <span>Assistant</span>
             </div>
             {item.switched_note && (
-              <div className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300">
+              <div
+                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--accent)',
+                }}
+              >
                 <span>{item.switched_note}</span>
               </div>
             )}
-            {item.cache_telemetry && item.cache_telemetry.hit && (
-              <div className="inline-flex items-center gap-1 rounded-full bg-[var(--hit-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--hit-text)]">
-                <Zap className="h-3 w-3" />
-                <span>
-                  {item.cache_telemetry.cache_source ?? 'Hit'} · {item.cache_telemetry.lookup_latency_ms}ms
-                </span>
-              </div>
-            )}
-            {item.cache_telemetry && !item.cache_telemetry.hit && item.cache_telemetry.cache_type === 'fetch' && (
-              <div
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                style={{ backgroundColor: 'rgba(14, 165, 233, 0.14)', color: '#0284c7' }}
-              >
-                <Globe className="h-3 w-3" />
-                <span>
-                  {item.cache_telemetry.cache_source?.toLowerCase().includes('search') ? 'Search' : 'Fetch'}
-                </span>
-              </div>
-            )}
-            {item.cache_telemetry?.effective_response_language && (
+            {(item.cache_telemetry?.detected_language || item.cache_telemetry?.effective_response_language) && (
               <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]">
-                <span>{item.cache_telemetry.effective_response_language}</span>
+                <span>
+                  {item.cache_telemetry.detected_language || item.cache_telemetry.effective_response_language}
+                </span>
               </div>
             )}
           </div>
 
-          <div className="w-full min-w-0 font-sans text-[15px] sm:text-[16px] leading-[1.6] text-[var(--foreground)] break-words [&_a]:text-[var(--accent)] [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-[var(--code-bg)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-[13px] [&_code]:text-[var(--code-text)] [&_em]:not-italic [&_h1]:my-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-[var(--foreground)] [&_h2]:my-2.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--foreground)] [&_li]:ml-5 [&_li]:list-disc [&_li_pre]:-ml-5 [&_li_pre]:w-[calc(100%+1.25rem)] [&_ol_li]:list-decimal [&_p]:mb-2.5 [&_p:last-child]:mb-0 [&_pre]:my-3 [&_pre]:box-border [&_pre]:w-full [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--border)] [&_pre]:bg-[var(--code-bg)] [&_pre]:p-4 [&_pre]:text-xs [&_pre]:leading-relaxed [&_pre]:text-[var(--code-text)] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-3 [&_table]:w-full [&_td]:border [&_td]:border-[var(--border)] [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-[var(--border)] [&_th]:bg-[var(--muted)] [&_th]:px-2.5 [&_th]:py-1.5 [&_ul]:my-2.5">
-            {item.content ? (
+          {activeTraceView && (
+            <ExecutionTraceCard
+              title={activeTraceView.title}
+              statusLabel={activeTraceView.statusLabel}
+              tone={activeTraceView.tone}
+              isLive={isLiveAssistant}
+              steps={activeTraceView.steps}
+              preview={activeTraceView.preview}
+              activeSubsystems={activeTraceView.activeSubsystems}
+              modelLabel={item.execution_trace?.model || item.model_id || fallbackModel}
+              tokensLabel={activeTraceView.tokensLabel}
+              elapsedMs={activeTraceView.elapsedMs}
+              progressPct={activeTraceView.progressPct}
+              onStop={isLiveAssistant ? onStop : undefined}
+              onReplay={!isLiveAssistant ? handleReplayTrace : undefined}
+              replaying={replaying}
+              collapsible={!isLiveAssistant}
+              collapsed={!isLiveAssistant && traceCollapsed}
+              onToggleCollapse={() => setTraceCollapsed((v) => !v)}
+            />
+          )}
+
+          {item.content && (
+            <div className="w-full min-w-0 font-sans text-[15px] sm:text-[15.5px] leading-[1.72] text-[var(--foreground)] break-words [&_a]:text-[var(--accent)] [&_a]:underline [&_blockquote]:my-3.5 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3.5 [&_code]:rounded [&_code]:bg-[var(--code-bg)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-[13px] [&_code]:text-[var(--code-text)] [&_em]:not-italic [&_h1]:mt-4 [&_h1]:mb-2.5 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-[var(--foreground)] [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--foreground)] [&_h3]:mt-3.5 [&_h3]:mb-1.5 [&_h3]:text-[15px] [&_h3]:font-semibold [&_h3]:text-[var(--foreground)] [&_h4]:mt-3 [&_h4]:mb-1 [&_h4]:text-[14.5px] [&_h4]:font-semibold [&_h4]:text-[var(--foreground)] [&_hr]:my-4 [&_hr]:border-[var(--border)] [&_li]:ml-5 [&_li]:my-1.5 [&_li]:list-disc [&_li]:leading-[1.68] [&_li_pre]:-ml-5 [&_li_pre]:w-[calc(100%+1.25rem)] [&_ol]:my-3 [&_ol_li]:list-decimal [&_p]:mb-3 [&_p:last-child]:mb-0 [&_pre]:my-3.5 [&_pre]:box-border [&_pre]:w-full [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--border)] [&_pre]:bg-[var(--code-bg)] [&_pre]:p-4 [&_pre]:text-[13px] [&_pre]:leading-relaxed [&_pre]:text-[var(--code-text)] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_td]:border-t [&_td]:border-[var(--border)] [&_td]:px-3.5 [&_td]:py-2.5 [&_th]:bg-[var(--muted)] [&_th]:px-3.5 [&_th]:py-2.5 [&_th]:font-semibold [&_ul]:my-3">
               <MarkdownBody content={item.content} />
-            ) : sending ? (
-              <ResponseLoadingBar
-                statusText={item.status_text}
-                elapsedMs={elapsedMs}
-                expectedMs={expectedMs}
-              />
-            ) : null}
-          </div>
+            </div>
+          )}
 
           {item.content && !item.is_error && (
             <div className="flex items-center gap-1 pt-1 text-[var(--muted-foreground)]">
@@ -445,6 +583,17 @@ export function MessageBubble({
                   <Volume2 className="h-3.5 w-3.5" />
                 )}
               </button>
+              {isLastAssistant && onRegenerate && !sending && (
+                <button
+                  type="button"
+                  onClick={() => onRegenerate(item)}
+                  title="Regenerate response"
+                  aria-label="Regenerate response"
+                  className="rounded-lg p-1.5 transition hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           )}
         </div>

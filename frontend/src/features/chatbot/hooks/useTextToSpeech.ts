@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { getTtsPlaybackRate } from '@/lib/preferences';
 import { API, type Message } from '../chatStream';
 
 function splitSpeechChunks(text: string, firstChunkMax = 450, nextChunkMax = 1800): string[] {
@@ -115,7 +116,8 @@ export function useTextToSpeech(onError: (msg: string) => void) {
         const utterance = new SpeechSynthesisUtterance(segments[idx]);
         if (naturalVoice) utterance.voice = naturalVoice;
         utterance.volume = 1.0;
-        utterance.rate = 0.95;
+        const savedRate = Number(getTtsPlaybackRate()) || 1.0;
+        utterance.rate = Math.min(1.5, Math.max(0.75, savedRate));
         utterance.pitch = 1.0;
         utterance.onend = () => speakSegment(idx + 1);
         utterance.onerror = () => {
@@ -156,6 +158,7 @@ export function useTextToSpeech(onError: (msg: string) => void) {
     const sharedAudio = audioRef.current ?? new Audio();
     sharedAudio.volume = 1.0;
     sharedAudio.muted = false;
+    sharedAudio.playbackRate = Number(getTtsPlaybackRate()) || 1.0;
     audioRef.current = sharedAudio;
 
     const playUrlsSequentially = (urls: string[], index: number) => {
@@ -171,6 +174,7 @@ export function useTextToSpeech(onError: (msg: string) => void) {
       };
       sharedAudio.src = urls[index];
       sharedAudio.load();
+      sharedAudio.playbackRate = Number(getTtsPlaybackRate()) || 1.0;
       setPlayingId(item.id);
       void sharedAudio.play().catch(() => {
         if (ttsSessionRef.current === sessionId) {
@@ -242,6 +246,7 @@ export function useTextToSpeech(onError: (msg: string) => void) {
         };
         sharedAudio.src = urls[idx];
         sharedAudio.load();
+        sharedAudio.playbackRate = Number(getTtsPlaybackRate()) || 1.0;
         setPlayingId(item.id);
         await sharedAudio.play();
       };

@@ -59,11 +59,11 @@ VectoCore is a single gateway that solves all three.
 | **Input guardrails** | Unicode normalization, URL masking, an LLM prompt-injection judge, a hosted safety classifier, PII detection (Aadhaar, phone) and secret scanning. Unsafe requests are blocked before the LLM or cache is touched. |
 | **Output guardrails** | Canary-token, secret, content-safety and PII scan of the model's reply before it is streamed or cached. |
 | **Rate limiting** | Redis sliding windows per user and per IP, a concurrent-stream cap and automatic abuse throttling. |
-| **MCP & autonomous tool routing** | Deny-by-default tool firewall supporting live URL page fetch (`fetch__get_page`) and Tavily web search (`search__web_search`) across all models. A structured LLM router (`decide_live_tool_calls` with Pydantic `ToolRoutingDecision`, zero manual search regex) decides when live tools are needed, sparse JS-SPA fetches (`< 700` chars) auto-enrich via web search, and dedicated Website Research / Web Research prompts live in `backend/app/chatbot/prompts.py`. |
-| **Multi-provider LLM routing & voice** | Gemini, Groq, NVIDIA NIM, Cohere and OpenRouter (11 models across **Deep Research**, **Balanced**, and **Fast**) through LangGraph with automatic failover. Voice input uses **Groq Whisper** (`whisper-large-v3-turbo`) with Wispr Flow-style Hinglish polish (`openai/gpt-oss-20b`). Read-aloud speech uses **Microsoft Edge Neural TTS** (`en-US-EmmaMultilingualNeural`, `-4%` rate, up to `5,000` chars) with automatic browser **Web Speech API** fallback. |
-| **Strict Language Intent Routing** | Automatic language detection with strict enforcement. When a user requests an answer in a specific language (e.g. *"Answer should be in Hindi language"*), Redis exact match and pgvector semantic cache only return hits if the cached response is in that exact requested language; otherwise it queries the LLM with strict pure-script prompts. |
-| **Short-Term Memory & conversation history** | **Pragmatic Hybrid Short-Term Memory (32K budget)** works across all 5 providers (11 models) using a `<= 24`-message / `26K`-token sliding window plus a `6K`-token Redis rolling summary & structured state (`config_history`, `user_preferences`, `24h` TTL, zero DB migrations) powered by a Gemini Flash-Lite + NVIDIA Bolt helper chain. Conversations and messages are persisted in PostgreSQL (`chat_conversations`, `chat_messages`) per owner for sidebar browsing, renaming, and deletion. |
-| **Full observability & resilient UX** | Every request is logged with latency and tokens saved, with optional **LangSmith** tracing for LangGraph runs. Global **Date Range Filter** with mobile drawer support, smooth animated Recharts visualizations, RTK Query (`cacheApi`, `chatbotApi`) with throttled auto-sync, Next.js API proxy cold-start auto-retry (`502/503/504` backoff), incremental `/logs` pagination, and zero-blank-screen route skeletons. |
+| **MCP & autonomous tool routing** | Deny-by-default tool firewall supporting live URL page fetch (`fetch__get_page`) and resilient multi-provider web search (`search__web_search` with automatic `Tavily → Exa → Serper → Jina → DuckDuckGo` failover, cooldowns, and credit budgets) across all models. A structured LLM router (`decide_live_tool_calls` with Pydantic `ToolRoutingDecision`) plus a modular 5-rung recency ladder (`app/chatbot/freshness/`) routes live queries cleanly, sparse JS-SPA fetches (`< 700` chars) auto-enrich via web search, and live web answers pass silent background **Fact Verification** (AWS Strands `FactVerifierAgent`, audited in `/logs`) before display. |
+| **Multi-provider LLM routing & voice** | Gemini, **Azure OpenAI / AI Foundry (`GPT-4.1 Mini`)**, Groq, NVIDIA NIM, Cohere and OpenRouter (**12 active models** — 4 each across **Deep Research**, **Balanced**, and **Fast**) through LangGraph with **strict same-tier failover isolation** (never crossing between tiers). Voice input uses **Groq Whisper** (`whisper-large-v3-turbo`, `temperature=0`, `verbose_json` silence-hallucination filter) with a compact toolbar waveform pill (`Pause / Resume / Discard`, `Alt+M` shortcut) and Wispr Flow-style auto-correction (`openai/gpt-oss-20b`) featuring an inline word-level diff with **Accept / Reject** controls. Read-aloud speech uses **Microsoft Edge Neural TTS** (`en-US-EmmaMultilingualNeural`, configurable `0.85x–1.25x` playback speed) with automatic browser **Web Speech API** fallback. |
+| **Strict Language Intent Routing** | Automatic language detection (`English`, `Hindi`, `Hinglish`, and multilingual scripts) with strict enforcement and `Inter` + `Noto Sans Devanagari` typography. When a user requests an answer in a specific language (e.g. *"Answer should be in Hindi language"*), Redis exact match and pgvector semantic cache only return hits if the cached response is in that exact requested language; otherwise it queries the LLM with strict pure-script prompts. |
+| **Short-Term Memory & conversation history** | **Pragmatic Hybrid Short-Term Memory (32K budget)** works across all 6 providers (**12 models**) using a `<= 24`-message / `26K`-token sliding window plus a `6K`-token Redis rolling summary & structured state (`config_history`, `user_preferences`, `24h` TTL) with a strict **Memory Relevance Policy** so prior project facts do not bleed into unrelated standalone questions. Conversations, messages, and per-turn cache telemetry are persisted in PostgreSQL (`chat_conversations`, `chat_messages`, `cache_telemetry`) per owner, with per-chat scroll position memory on the client. |
+| **Live Execution Trace & full observability** | Every Playground request and Request Log entry renders a shared state-reactive **`ExecutionTraceCard`** (dynamic 4–6+ steps with distinct `Done`, `Miss`, `Skipped`, and `Blocked` states, live **Inline Word Diff** on semantic hits, active subsystem highlights, and step-by-step **`Replay trace`**). Global **Date Range Filter**, redesigned non-repetitive Recharts visualizations with standardized `ms` / `sec` latency units (`>= 1000 ms` auto-converted to `sec`), RTK Query (`cacheApi`, `chatbotApi`) with throttled auto-sync, Next.js proxy cold-start auto-retry (`502/503/504`), and optional **LangSmith** tracing. |
 | **Privacy-safe audit trail** | Security events store only keyed HMAC hashes and lengths. Raw user text is never written to the audit table. |
 
 ---
@@ -95,9 +95,9 @@ flowchart TD
 **How to read it:**
 
 - **Steps 1–3 (Entry & Input Safety):** Every request is authenticated (JWT cookie / Google OAuth / Email OTP), rate-limited in Redis, normalized, and checked by input guardrails. Blocked inputs exit early via SSE (`blocked: true`), are never saved to `chat_messages` or the cache, and write a `blocked` row to `cache_telemetry` plus a hash-only row to `guardrail_events`.
-- **Steps 4–5 (Memory & Autonomous Routing):** `prepare_memory` loads the `32K` Short-Term Memory window + Redis rolling summary/structured state and contextually rewrites ambiguous follow-ups when needed. Explicit non-English language overrides require language-matched cache variants, and `decide_live_tool_calls` (structured Pydantic LLM router) routes live web/URL requests to **MCP tools** (`fetch__get_page` / Tavily `web_search`) cleanly separated from the cache.
+- **Steps 4–5 (Memory, Fast-Path Exact Pre-Check & Autonomous Routing):** `prepare_memory` loads the `32K` Short-Term Memory window + Redis rolling summary/structured state and contextually rewrites ambiguous follow-ups when needed. For cache-eligible non-URL, non-time-sensitive queries, `check_cache` runs an L1 Redis exact pre-check (`lookup_exact`) **before** invoking the tool-router LLM (`< 50 ms`). Otherwise `decide_live_tool_calls` (structured Pydantic LLM router) routes live web/URL requests to **MCP tools** (`fetch__get_page` / multi-provider `web_search`) cleanly separated from the cache.
 - **Steps 6–7 (Two-Tier Cache):** Cacheable queries check the Redis exact cache first (`~50 ms`), then the `pgvector` HNSW semantic cache (`2048`-dim). Hits return immediately with `0 ms` LLM time.
-- **Steps 8–10 (Prompt Selection, Generation & Output Safety):** Misses and tool-augmented requests assemble the multi-turn prompt + runtime canary (`select_prompt_configuration`), apply dedicated Website Research or Web Research prompts when MCP tools ran, stream through LangGraph multi-provider routing with automatic failover, and pass output guardrails + the refusal/anti-pollution cache gate before caching and persisting to PostgreSQL (with background Redis summary updates).
+- **Steps 8–10 (Prompt Selection, Generation, Silent Fact Verification & Output Safety):** Misses and tool-augmented requests assemble the multi-turn prompt + runtime canary (`select_prompt_configuration`), apply dedicated Website Research or Web Research prompts when MCP tools ran, stream through LangGraph multi-provider routing with **strict same-tier failover**, run silent background **Fact Verification** (`verify_facts` on live web turns, audited in `/logs`), and pass output guardrails + the refusal/anti-pollution cache gate before caching and persisting to PostgreSQL (with background Redis summary updates).
 
 ---
 
@@ -111,11 +111,11 @@ Every request to `POST /api/v1/chat/completions` goes through these steps in ord
 | **2** | **Rate limiter** | Redis checks the abuse throttle, the per-IP window, the per-user window and the concurrent-stream cap. | `429` with `Retry-After` |
 | **3** | **Clean the input** | Unicode NFKC normalization, removal of zero-width and control characters, 25,000-character cap (`GUARDRAILS_MAX_INPUT_CHARS`). URLs are masked with `<URL>` before injection checks so legitimate links do not trigger false alarms. | none |
 | **4** | **Input guardrails** | Injection judge, content safety, PII and secret detectors run. A decision engine combines their results. | Blocked reply (`blocked: true`) |
-| **5** | **Short-Term Memory, language & tool routing** | `prepare_memory` loads the `32K` sliding window + Redis rolling summary/structured state and rewrites context-dependent follow-ups. `check_cache` enforces language overrides, anti-pollution follow-up gating, and runs `decide_live_tool_calls` (structured LLM router) to detect live URL/web-search requests. | bypass to step 8 |
+| **5** | **Short-Term Memory, L1 exact fast-path & tool routing** | `prepare_memory` loads the `32K` sliding window + Redis rolling summary/structured state and rewrites context-dependent follow-ups. `check_cache` runs an L1 Redis exact pre-check (`lookup_exact`) before the LLM router for cacheable non-URL, non-time-sensitive queries; otherwise `decide_live_tool_calls` detects live URL/web-search requests. | Exact hit or bypass to step 8 |
 | **6** | **Redis exact cache** | Normalized query lookup, local in-process cache first, then Redis. About 30 to 50 ms. | Exact hit |
 | **7** | **pgvector semantic cache** | The query is embedded and searched by cosine similarity. A hit must also pass intent, depth, entity and policy-version checks. | Semantic hit |
-| **8** | **Prompt, MCP tools & LangGraph LLM** | `select_prompt_configuration` builds the multi-turn prompt (sliding window + Redis summary) with the runtime canary marker. `tools_stage` runs allowlisted MCP tools (`fetch__get_page` with sparse SPA auto-enrichment, `search__web_search`) and applies the dedicated Website Research or Web Research prompt from `prompts.py`, then `generate_response` streams through LangGraph with automatic provider failover. | none |
-| **9** | **Output guardrails** | The full reply is scanned for the canary token, secrets, unsafe content and PII before it is streamed or cached. | Reply replaced (`enforce` mode) |
+| **8** | **Prompt, MCP tools & LangGraph LLM** | `select_prompt_configuration` builds the multi-turn prompt (sliding window + Redis summary) with the runtime canary marker. `tools_stage` runs allowlisted MCP tools (`fetch__get_page` with sparse SPA auto-enrichment, resilient multi-provider `search__web_search` + 5-rung freshness ladder) and applies the dedicated Website Research or Web Research prompt from `prompts.py`, then `generate_response` streams through LangGraph with strict same-tier failover. | none |
+| **9** | **Silent fact verification & output guardrails** | Live web answers are silently checked against retrieved sources by the AWS Strands `FactVerifierAgent` (`verify_facts`, audited in `/logs`), and the final reply is scanned for the canary token, secrets, unsafe content and PII before streaming or caching. | Reply corrected or replaced (`enforce` mode) |
 | **10** | **Save, stream & refresh memory** | Cacheable safe answers are stored in Redis and `pgvector` (reply-specific memory turns skip cache writes), the reply streams over SSE, telemetry is written, and the Redis rolling summary refreshes in the background when the turn threshold is crossed. | none |
 
 > **Concurrent cache-write locking:** A short-lived Redis distributed lock (`acquire_cache_lock`, 10 s TTL with an in-memory fallback) coordinates concurrent writes for the same cache key in `store_cache_entry()`.
@@ -152,6 +152,7 @@ Every layer runs in one of three modes, set in `backend/.env`.
 - If a detector times out, returns an error or an empty answer, the result is never treated as "safe". It becomes a `FALLBACK`.
 - Every detector runs a startup self-test (one harmful probe must be flagged, one benign probe must pass). A failing detector is marked `UNAVAILABLE` and logged loudly at startup.
 - If one input detector is down, the other keeps running. If both are down, requests are refused in `enforce` mode.
+- Local **Presidio PII** and **SecretScanner** detections run first (~20 ms) and their specific categories take precedence over remote input degradation (`guardrails_degraded`), ensuring secret/PII blocks always log their exact reason category.
 - Detector calls run under timeouts and circuit breakers (`pybreaker`).
 - Only the rate limiter fails open (configurable via `RATE_LIMIT_FAIL_OPEN`), so a Redis outage does not take chat down.
 
@@ -203,17 +204,18 @@ flowchart TD
 
 ## 7. MCP & tool-call firewall
 
-Defined in [`backend/app/guardrails/tools.py`](backend/app/guardrails/tools.py), [`backend/app/chatbot/nodes/tools.py`](backend/app/chatbot/nodes/tools.py), [`backend/app/chatbot/prompts.py`](backend/app/chatbot/prompts.py), and [`backend/app/mcp/`](backend/app/mcp/client_manager.py) (see [`docs/MCP.md`](docs/MCP.md)). All configured models access strictly separated read-only MCP servers under the rule: **the model proposes, the backend decides.**
+Defined in [`backend/app/guardrails/tools.py`](backend/app/guardrails/tools.py), [`backend/app/chatbot/tools/`](backend/app/chatbot/tools/), [`backend/app/chatbot/freshness/`](backend/app/chatbot/freshness/), [`backend/app/chatbot/prompts.py`](backend/app/chatbot/prompts.py), and [`backend/app/mcp/`](backend/app/mcp/client_manager.py) (see [`docs/MCP.md`](docs/MCP.md)). All configured models access strictly separated read-only MCP servers under the rule: **the model proposes, the backend decides.**
 
-- **Autonomous structured routing:** `decide_live_tool_calls()` uses Pydantic `ToolRoutingDecision` (`llm.with_structured_output`) with conversation context instead of brittle regex rules, preventing false-positive web searches on personal/config follow-ups while accurately routing live facts and URLs.
-- **Dual research prompts:** Normal chat uses `SYSTEM_PROMPT`. Live URL fetches switch to `WEBSITE_RESEARCH_AGENT_PROMPT` (evidence-only, `[S#-SITE]` / `[S#-WEB]` citations, strict fact/inference/recommendation separation) and live web searches switch to `WEB_RESEARCH_AGENT_PROMPT` (exact-data `[S#]` citations, no hallucinated facts), all centralized in `backend/app/chatbot/prompts.py`.
+- **Autonomous structured routing:** `decide_live_tool_calls()` uses Pydantic `ToolRoutingDecision` (`llm.with_structured_output`) with conversation context, preventing false-positive web searches on personal/config follow-ups while accurately routing live facts and URLs.
+- **Modular 5-rung freshness & multi-provider search:** `backend/app/mcp/servers/search_providers/` orchestrates `Tavily → Exa → Serper → Jina → DuckDuckGo` with automatic cooldowns, credit budgets, and speed-based TTL caching, while `backend/app/chatbot/freshness/` deduplicates URLs, ranks official sources, and enforces the 5-rung recency ladder without mixing stale tiers.
+- **Dual research prompts & silent verification:** Normal chat uses `SYSTEM_PROMPT`. Live URL fetches switch to `WEBSITE_RESEARCH_AGENT_PROMPT` and live web searches switch to `WEB_RESEARCH_AGENT_PROMPT` (all centralized in `backend/app/chatbot/prompts.py`), followed by silent background verification via `backend/app/agents/strands/fact_verifier.py` before display.
 
 | Tool | Type | Protection |
 |---|---|---|
-| `fetch__get_page(url)` | MCP (`stdio`) | Only `http` and `https`, DNS + private/loopback/link-local/IPv6 SSRF blocklist on every redirect (max 5), 10 s timeout, clean 2 MB stream cap, main-content HTML extraction (`<main>/<article>` + meta description, `html.unescape`), UTF-8 JSON, injection & secret scanned, `300` s TTL cache. Sparse JS-SPA pages (`< 700` extracted chars) automatically trigger supplemental `search__web_search` enrichment. |
-| `search__web_search(query)` | MCP (`stdio`) | Tavily web search with minimal child env (`TAVILY_API_KEY` loaded from `.env`), news-recency filtering with general fallback, top 3 results (`Result #1` -> `#2` -> `#3` grounding), UTF-8 JSON, injection & secret scanned, `900` s TTL cache to save free-tier credits. |
+| `fetch__get_page(url)` | MCP (`stdio`) | Only `http` and `https`, DNS + private/loopback/link-local/IPv6 SSRF blocklist on every redirect (max 5), 10 s timeout, clean 2 MB stream cap, main-content HTML extraction (`<main>/<article>` + meta description, `html.unescape`, up to `4,000` chars/page), UTF-8 JSON, injection & secret scanned, `300` s TTL cache. Sparse JS-SPA pages (`< 700` extracted chars) automatically trigger supplemental `search__web_search` enrichment. |
+| `search__web_search(query)` | MCP (`stdio`) | Resilient multi-provider web search (`Tavily → Exa → Serper → Jina → DuckDuckGo`) with minimal child env, per-provider exhaustion cooldowns, up to `10` results/search (`2,000` chars/result, `18,000`-char combined research context budget), UTF-8 JSON, injection & secret scanned, and speed-tiered TTL caching (`20 min / 6 h / 24 h`). |
 
-**Global rules:** deny by default, strict Pydantic schemas rejecting unknown fields (`extra="forbid"`), at most 3 tool calls per request, tool output capped at 4,000 characters and wrapped in `<untrusted_tool_output>` (including TTL cache hits), UI badges show concise `Fetch` / `Search` labels, and live MCP queries log with **`FETCH`** telemetry status (never served from or written to semantic cache).
+**Global rules:** deny by default, strict Pydantic schemas rejecting unknown fields (`extra="forbid"`), bounded tool budgets per request, untrusted outputs wrapped in `<untrusted_tool_output>` (including TTL cache hits), and live MCP queries log with **`FETCH`** telemetry status (never served from or written to semantic cache).
 
 ---
 
@@ -242,15 +244,15 @@ The concurrent-stream slot is always released in a `finally` block, so a crashed
 
 | Page | Purpose |
 |---|---|
-| `/` | Overview with KPIs, speedup telemetry, 7:5 trend & hit-distribution charts, workspace shortcuts, and the **global Date Range Filter** (custom frosted-glass calendar picker bounded from `first_request_date` to today, synced app-wide). |
-| `/playground` | Chat with frosted-glass **Model Selector** (11 models across `Deep Research`, `Balanced`, and `Fast`), collapsible mobile-friendly sidebar, calm flat hover-preview **Timeline Scrubber** (`MessageTimelineScrubber`), markdown rendering, SSE streaming, **Groq Whisper voice input**, and **Microsoft Edge Neural TTS** with browser **Web Speech API** fallback. |
-| `/logs` | Live telemetry table (up to 500 records, incrementally rendered in 50-row batches for smooth scrolling) with status filters (`All`, `Exact Hit`, `Semantic Hit`, `Miss`, `Fetch`, `Blocked`, `Error`), deferred search, volume/latency charts, and `TelemetryTraceModal` (`GET /cache/telemetry/{id}/inspect`). |
-| `/cache` | Paginated cache entries with `250 ms` debounced search, language filters, Inspect modal, deletion, and similarity threshold / TTL settings. |
-| `/analytics` | Smooth animated hit rate (`AreaChart` gradient), donut distribution (interactive slice hover), stacked trends, latency percentiles, model efficiency, and token savings charts with `useTransition` tab switching. |
-| `/models` | Configured providers and per-model request, hit-rate, token, and latency metrics. |
-| `/settings` | Workspace & Account Settings: profile name & read-only email, security (change password, email OTP password reset, sign out of all sessions), semantic cache controls (similarity threshold `0.70–0.99`, default TTL `1–48 hours`, clear my cache with confirmation), default Playground startup model, and 5 light themes. |
+| `/` | Overview with animated KPI cards & mini sparklines (`DashboardKpiGrid`), interactive 4-stage **`PipelineFlowDiagram`**, smooth gradient **`CacheTrendChart`**, 360° **`CacheDistributionChart`**, stage race-track **`LatencyComparisonChart`**, cumulative **`TokenSavingsChart`**, workspace shortcuts, and the **global Date Range Filter**. |
+| `/playground` | Chat with frosted-glass **Model Selector** (**12 active models** — 4 each across `Deep Research`, `Balanced`, and `Fast` including Azure OpenAI `GPT-4.1 Mini`, with interactive hover states), resizable collapsible sidebar with embedded bottom dock, right-side hover-preview **`MessageTimelineScrubber`**, centered **`Scroll to bottom`** control, per-chat **scroll position memory** (zero forced auto-scroll), clean **`ExecutionTraceCard`** (auto-expanded on freshly sent turns, collapsed by default on history/reload, full-header collapse, live Semantic Inline Word Diff, and **`Replay trace`**; fact verification runs silently in the background), compact toolbar **Groq Whisper voice pill** + **Accept / Reject** auto-correction diff, and **Edge Neural TTS** with browser fallback. |
+| `/logs` | Live telemetry table (up to **5,000** records via `activity_limit=5000`, incrementally rendered in 50-row batches) with **IST (`Asia/Kolkata`) `Date` and `IST Time`** columns beside `Req ID`, fixed desktop layout (zero horizontal/diagonal scroll), exact **Matching Logs / Cache Hits / LLM Calls** summary strip, **CSV / JSON export**, status filters (`All`, `Exact Hit`, `Semantic Hit`, `Miss`, `Fetch`, `Blocked`, `Error`), deferred search, **`RequestVolumeChart`**, 360° **`LatencyDistributionChart`** (`ms` / `sec` buckets), and **`TelemetryTraceModal`** with **`ExecutionTraceCard`**, **`VerificationAuditPanel`**, **`Replay trace`**, and Semantic Query Diff. |
+| `/cache` | Paginated cache entries with `250 ms` debounced search, normalized language filters, **Cache Reuse & Language Breakdown strip**, `Newest / Most Reused / Most Saved` sorting, opt-in **`Delete Entries`** bulk-selection mode (checkboxes hidden until toggled), Inspect modal, and threshold / TTL controls. |
+| `/analytics` | 4 segmented tabs (*Overview & Trends*, *Models & Tokens*, *Recent Activity*, *All Charts*) with `PipelineFlowDiagram`, 360° Hit Rate ring + spline wave (`CacheHitRateChart`), smooth `CacheTrendChart`, stage `LatencyComparisonChart`, layered `P50 / P95 / P99` `LatencyPercentileChart`, cumulative `TokenSavingsChart`, full-width `TokenConsumptionChart` split-capsules, and filterable Recent Activity opening `TelemetryTraceModal`. |
+| `/models` | Unified **360° Combined Model Tokens & Request Breakdown** circle hover-synced with all **12 active configured model** cards (`reqs`, mini hit-rate ring, exact unrounded `In / Out / Saved` tokens, `ms` / `sec` Avg Latency badge, provider/search filters, sort pills, and **`Try ↗`** Playground preset). |
+| `/settings` | Workspace & Account Settings: profile name & read-only email, security (change password, email OTP password reset, sign out of all sessions), semantic cache controls (similarity threshold `0.70–0.99`, default TTL `1–48 hours`, clear my cache), themed Headless UI **`Listbox`** Startup Model picker, **Voice Dictation Language** (`Auto / English / Hindi / Hinglish`), **Auto-Polish Voice Transcript** toggle, **Read-Aloud TTS Speed** (`0.85x–1.25x`), and 5 light themes. |
 
-All workspace pages share a single **15-second** `GlobalAutoSync` loop (pausing on tab blur and on `/login` / `/register`), support 5 distinct 60-30-10 light themes (**Botanical Ink** default, **Sage Paper**, **Mocha Cream**, **Lavender Cloud**, and **Glacier Sky**) with theme-synchronized chart palettes, and use a mobile-first responsive layout (`grid-cols-7` / responsive fixed bottom navigation dock on mobile with zero horizontal scroll, `2×2` KPI card grids on small screens, and an auto-collapsing chat sidebar on `< 768px`).
+All workspace pages share a single **15-second** `GlobalAutoSync` loop (pausing on tab blur and on `/login` / `/register`), standardize latency formatting app-wide (`< 1000 ms` in `ms`, `>= 1000 ms` in `sec`), support 5 distinct 60-30-10 light themes (**Botanical Ink** default, **Sage Paper**, **Mocha Cream**, **Lavender Cloud**, and **Glacier Sky**) with theme-synchronized chart palettes, and use a mobile-first responsive layout (horizontally scrollable bottom navigation dock with sliding active pill, `2×2` KPI grids, and an auto-collapsing chat sidebar on `< 768px`).
 
 ---
 
@@ -258,7 +260,7 @@ All workspace pages share a single **15-second** `GlobalAutoSync` loop (pausing 
 
 | Layer | Technologies |
 |---|---|
-| **Frontend** | Next.js 15 (Turbopack, cold-start proxy retry), React 19, TypeScript, Redux Toolkit (RTK Query `cacheApi` & `chatbotApi` + throttled `GlobalAutoSync`), `@microsoft/fetch-event-source`, Tailwind CSS, Recharts, `react-markdown`, Lucide icons |
+| **Frontend** | Next.js 15 (Turbopack, cold-start proxy retry, `next/font/google` `Inter` + `Noto Sans Devanagari`), React 19, TypeScript, Headless UI, Redux Toolkit (RTK Query `cacheApi` & `chatbotApi` + throttled `GlobalAutoSync`), `@microsoft/fetch-event-source`, Tailwind CSS, Recharts, `react-markdown`, Lucide icons |
 | **Backend** | Python 3.12, FastAPI (with `BackgroundTasks`), Uvicorn, Pydantic v2, async SQLAlchemy (`asyncpg`), Alembic |
 | **Auth & Email** | JWT (HS256 `HttpOnly` cookies + rotating refresh-token sessions), Google OAuth 2.0 (stateless HMAC-signed `state` + `tokeninfo`), **Brevo HTTPS API** + **SMTP STARTTLS** fallback for 6-digit HMAC-hashed Email OTP & OTP Password Reset |
 | **Cache & Data** | Redis (exact cache, Short-Term Memory rolling summary & structured state, rate limits, distributed locks), PostgreSQL with `pgvector` HNSW (semantic cache, telemetry, chat history, `auth_otps`), `tiktoken` token counting |
@@ -279,7 +281,7 @@ All workspace pages share a single **15-second** `GlobalAutoSync` loop (pausing 
 
 ## 12. Project structure
 
-**Repository scale:** `28,338` LOC across backend app (`11,964`), backend tests (`4,061`), frontend (`11,274`), and root/CI/docs (`1,039`), excluding `package-lock.json`.
+**Repository scale:** `41,500+` core LOC across backend app, backend tests (`19` test modules), and frontend source (`72` files), excluding `package-lock.json` and docs/assets.
 
 The main folders at a glance:
 
@@ -331,6 +333,10 @@ VectoCore/
 │   │   ├── test_redis_exact.py
 │   │   ├── test_match_insights.py
 │   │   ├── test_mcp_and_web_tools.py        # MCP fetch/search, SSRF, tool firewall
+│   │   ├── test_research_phase1.py          # freshness ladder, parallel search loop
+│   │   ├── test_research_phase2.py          # citations, post-processing, grounding
+│   │   ├── test_search_resilience.py        # multi-provider search fallback & budgets
+│   │   ├── test_strands_fact_verifier.py    # AWS Strands FactVerifierAgent & exact fast-path
 │   │   ├── test_short_term_memory_v2.py     # STM sliding window, Redis summary, rewrite, cache gate
 │   │   ├── test_guardrails_core.py
 │   │   ├── test_guardrails_detectors.py
@@ -342,21 +348,29 @@ VectoCore/
 │   │   └── test_semantic_cache_engine.py    # live NVIDIA embeddings
 │   └── app/
 │       ├── main.py                           # FastAPI app, lifespan, hourly expired-cache cleanup, CORS
+│       ├── agents/
+│       │   └── strands/                      # AWS Strands FactVerifierAgent (evidence, model_factory, schemas, telemetry)
 │       ├── api/v1/
 │       │   ├── router.py                     # aggregates the endpoint routers
 │       │   └── endpoints/
 │       │       ├── auth.py                   # register, login, Google OAuth, Email OTP, OTP password reset
 │       │       ├── users.py                  # profile
-│       │       ├── chatbot.py                # /chat/completions (SSE), /chat/transcribe, /chat/tts, conversations
-│       │       ├── cache.py                  # stats, entries, settings, trace inspect
+│       │       ├── chatbot.py                # /chat/completions (SSE) + sub-router aggregation
+│       │       ├── conversations.py          # /providers, /models, /conversations CRUD (with telemetry)
+│       │       ├── voice.py                  # /chat/transcribe, /chat/voice-polish, /chat/tts
+│       │       ├── cache.py                  # /cache/entries, /cache/stats, /cache/settings, /cache/telemetry/{id}/inspect
 │       │       └── health.py                 # health and readiness
 │       ├── cache/
 │       │   └── redis_client.py               # Redis client, circuit breaker, locks
 │       ├── chatbot/
 │       │   ├── graph.py                      # LangGraph graph assembly (modularized)
 │       │   ├── prompts.py                    # centralized system, tier, STM, tool & research prompts
+│       │   ├── citations.py                  # inline citation anchor rewriting (spaCy stopwords)
+│       │   ├── postprocess.py                # deterministic grounding & response post-processing
 │       │   ├── state.py                      # graph state
-│       │   └── nodes/                        # validate, memory, cache, prompt, tools, generate, persist
+│       │   ├── freshness/                    # dates, ranking (spaCy stopwords), 5-rung recency ladder
+│       │   ├── tools/                        # router, query_planner, normalizer, executor, fetch_runner, search_runner
+│       │   └── nodes/                        # validate, memory, cache, prompt, tools, generate, verify, persist
 │       ├── config/
 │       │   └── settings.py                   # Pydantic settings (DB, Redis, providers, limits)
 │       ├── core/                             # security helpers and exceptions
@@ -385,16 +399,17 @@ VectoCore/
 │       ├── mcp/
 │       │   ├── client_manager.py             # persistent stdio MCP sessions (fetch, search)
 │       │   ├── config.py, registry.py
-│       │   └── servers/                      # web_fetch_server.py, web_search_server.py
+│       │   └── servers/                      # base, web_fetch_server, web_search_server, search_providers/ (tavily, exa, serper, jina, ddg, cooldown)
 │       ├── models/                           # SQLAlchemy models
 │       │   ├── user.py, auth_otp.py, user_session.py
 │       │   ├── chat.py                       # conversations and messages
 │       │   └── cache.py                      # cache entries, telemetry, settings
 │       ├── repositories/                     # user_repository, session_repository
-│       ├── schemas/                          # request and response models
+│       ├── schemas/                          # Pydantic schemas (auth, cache, chatbot, user)
 │       └── services/
 │           ├── auth_service.py, email_service.py, user_service.py
 │           ├── cache_engine.py               # two-tier cache, Redis write lock
+│           ├── cache_stats_service.py        # cache telemetry aggregation, percentiles & match insights
 │           ├── embedding_service.py          # embedding model client
 │           ├── intent_service.py             # semantic-hit compatibility checks
 │           ├── language_service.py           # language policy and overrides
@@ -419,24 +434,27 @@ VectoCore/
         │       ├── models/page.tsx           # providers and models
         │       └── settings/page.tsx         # profile, security, cache controls, model, themes
         ├── components/
-        │   ├── Navbar.tsx, WorkspaceShell.tsx, ThemeProvider.tsx, PageSkeleton.tsx
+        │   ├── WorkspaceShell.tsx, ThemeProvider.tsx, PageSkeleton.tsx
         │   ├── analytics/                    # ChartHeader, ChartLegend, ChartTooltip, DateRangeFilter
-        │   ├── logs/                         # TelemetryTraceModal and trace components
-        │   ├── dashboard/                    # KPI cards, hero, and quick nav
-        │   ├── charts/                       # 10 memoized animated Recharts + ChartContainer + chartTheme
+        │   ├── cache/                        # CacheAnalyticsStrip, CacheEntriesTable, CacheModals
+        │   ├── execution/                    # ExecutionTraceCard, TraceStepList, TracePreviewBox, InlineWordDiff, useTraceReplay, traceTypes, VerificationAuditPanel
+        │   ├── logs/                         # TelemetryTraceModal (audit, diff, verification & step-by-step Replay trace)
+        │   ├── dashboard/                    # DashboardKpiGrid, OverviewHero, PipelineFlowDiagram, QuickNavCards
+        │   ├── charts/                       # 9 memoized animated Recharts + ChartContainer + chartTheme (ms/sec formatters)
         │   └── ui/                           # Button, FloatingLabelInput, PasswordStrengthMeter, PinCodeInput
         ├── features/
         │   ├── auth/                         # login, register, provider, service, AuthFormParts
         │   └── chatbot/
-        │       ├── Chatbot.tsx               # chat state and SSE streaming
-        │       ├── AIChatInput.tsx           # composer and model selector trigger
-        │       ├── ChatHistorySidebar.tsx    # conversation list
+        │       ├── Chatbot.tsx               # chat orchestrator, per-chat scroll memory, timeline scrubber
+        │       ├── AIChatInput.tsx           # composer, model selector, toolbar voice pill & Accept/Reject diff
+        │       ├── ChatHistorySidebar.tsx    # resizable conversation drawer
         │       ├── MessageTimelineScrubber.tsx
         │       ├── ModelSelector.tsx         # two-pane tier selector (Deep Research, Balanced, Fast)
         │       ├── chatStream.ts             # SSE parsing
-        │       ├── components/               # MessageBubble.tsx, ResponseLoadingBar.tsx
-        │       └── hooks/                    # useTextToSpeech.ts, useVoiceDictation.ts
-        ├── lib/                              # apiClient.ts, languages.ts, preferences.ts, utils.ts
+        │       ├── executionTrace.ts         # dynamic 4–6+ step live & persisted pipeline builder
+        │       ├── components/               # MessageBubble.tsx, EmptyChatState.tsx
+        │       └── hooks/                    # useChatStreamHandler, useResizableSidebar, useTextToSpeech, useVoiceDictation
+        ├── lib/                              # apiClient.ts, dateTime.ts (IST), languages.ts, preferences.ts, utils.ts
         └── store/                            # Redux store, dateRangeSlice, cacheApi, chatbotApi
 ```
 
@@ -555,6 +573,11 @@ NVIDIA_AVAILABLE_MODELS=nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3
 NVIDIA_EMBED_API_KEY=
 EMBEDDING_MODEL_NAME=nvidia/nemotron-3.5-embed-1b
 
+# Azure AI Foundry / Azure OpenAI (OpenAI v1 compatible endpoint)
+AZURE_FOUNDRY_API_KEY=
+AZURE_FOUNDRY_BASE_URL=https://your-foundry-resource.services.ai.azure.com/openai/v1
+AZURE_FOUNDRY_AVAILABLE_MODELS=gpt-4.1-mini
+
 OPENROUTER_API_KEY=
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 CHAT_AVAILABLE_MODELS=baidu/ernie-5.5-flash-preview:free
@@ -609,14 +632,22 @@ RATE_LIMIT_USER_RPM=10
 RATE_LIMIT_USER_CONCURRENT_STREAMS=2
 RATE_LIMIT_IP_RPM=60
 
-# MCP Web Tools
+# MCP Web Tools & Multi-Provider Search Resilience
 MCP_ENABLED=true
 MCP_SERVERS_CONFIG_PATH=mcp_servers.json
 TAVILY_API_KEY=
+SEARCH_PROVIDER_ORDER=tavily,exa,serper,jina,duckduckgo
+SEARCH_EXA_ENABLED=false
+SEARCH_SERPER_ENABLED=false
+SEARCH_JINA_ENABLED=false
+SEARCH_DDG_ENABLED=true
+EXA_API_KEY=
+SERPER_API_KEY=
+JINA_API_KEY=
 
 # Short-Term Memory (Option B: Pragmatic Hybrid — 32K ceiling across all providers)
 STM_ENABLED=true
-STM_SUPPORTED_PROVIDERS=gemini,nvidia,groq,cohere,openrouter
+STM_SUPPORTED_PROVIDERS=gemini,nvidia,groq,cohere,openrouter,azure
 STM_HELPER_MODELS=gemini::gemini-3.5-flash-lite,gemini::gemini-3.1-flash-lite,gemini::gemini-3.1-flash-lite-preview,nvidia::nvidia/nemotron-3.5-bolt-e4b
 STM_WINDOW_MESSAGES=24
 STM_WINDOW_MAX_TOKENS=26000
@@ -663,11 +694,11 @@ Base path: `/api/v1`. Interactive docs are at `http://127.0.0.1:9417/docs`.
 | **Auth** | `POST /auth/register`, `/login`, `/refresh`, `/logout`, `/logout-all`, `/change-password`, `/otp/request`, `/otp/verify`, `/password-otp/request`, `/password-otp/reset`; `GET /auth/google/login`, `/google/callback`, `/methods`, `/me` | Account, Google OAuth, Email OTP sign-in & password reset, and single/all-session management |
 | **Users** | `PATCH /users/me` | Update authenticated user profile |
 | **Chat** | `POST /chat/completions`, `POST /chat/transcribe`, `POST /chat/voice-polish`, `POST /chat/tts` | Streaming SSE chat, Groq Whisper speech-to-text, Hinglish voice polish, and Microsoft Edge Neural TTS (`en-US-EmmaMultilingualNeural`, client falls back to browser Web Speech API) |
-| **Conversations** | `GET/POST /conversations`, `GET/PATCH/DELETE /conversations/{id}` | History, ownership enforced |
+| **Conversations** | `GET/POST /conversations`, `GET/PATCH/DELETE /conversations/{id}` | History with ownership enforcement; `GET /conversations/{id}` enriches each assistant turn with its persisted `cache_telemetry` |
 | **Models** | `GET /providers`, `GET /models` | Configured providers and models |
 | **Cache** | `GET /cache/entries`, `DELETE /cache/entries`, `DELETE /cache/entries/{id}` | Browse, clear all user entries, or remove a single cache entry |
-| **Cache** | `GET /cache/stats?activity_limit=500` | Totals, breakdowns and recent requests |
-| **Cache** | `GET /cache/telemetry/{id}/inspect` | Per-request trace |
+| **Cache** | `GET /cache/stats?activity_limit=5000` | Totals, breakdowns and up to `5,000` recent telemetry rows |
+| **Cache** | `GET /cache/telemetry/{id}/inspect` | Per-request trace with semantic match & rejected candidate snapshots |
 | **Cache** | `GET/PATCH /cache/settings` | Similarity threshold (`0.70–0.99`) and default TTL (`1–48` hours) |
 | **Health** | `GET /health` | API and database health |
 
@@ -676,8 +707,8 @@ Base path: `/api/v1`. Interactive docs are at `http://127.0.0.1:9417/docs`.
 | Event | Meaning |
 |---|---|
 | `response.start` | Stream opened (`conversation_id` is `null` for a blocked new chat) |
-| `status.update` | Progress, such as a tool call |
-| `cache.telemetry` | Cache status and similarity details |
+| `status.update` | Live stage progress (`memory`, `cache_lookup`, `tools`, `model_switch`, `generating`) |
+| `cache.telemetry` | Cache status, similarity score, `detected_language`, `matched_query` / `current_query` (for live Word Diff), and Short-Term Memory counts (`memory_used`, `memory_window_messages`, `memory_tokens`) |
 | `content.delta` | The reply text |
 | `usage` | Token usage |
 | `response.complete` | Finished. For blocked requests it carries `"blocked": true` and a `reason_category` |

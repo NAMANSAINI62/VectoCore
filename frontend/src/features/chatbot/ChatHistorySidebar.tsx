@@ -6,7 +6,7 @@ import {
   Check,
   Clock,
   MessageSquare,
-  PanelLeft,
+  MessageSquarePlus,
   Pencil,
   Search,
   Trash2,
@@ -36,9 +36,10 @@ export type ChatHistorySidebarProps = {
   isCollapsed: boolean;
   sidebarWidth: number;
   isResizing: boolean;
+  isAboutToCollapse: boolean;
   onStartResize: (event: React.MouseEvent<HTMLDivElement>) => void;
   onResetWidth: () => void;
-  onCollapse: () => void;
+  onNewConversation: () => void;
   onOpenConversation: (id: string) => void;
   editingId: string | null;
   editingTitle: string;
@@ -92,9 +93,10 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
   isCollapsed,
   sidebarWidth,
   isResizing,
+  isAboutToCollapse,
   onStartResize,
   onResetWidth,
-  onCollapse,
+  onNewConversation,
   onOpenConversation,
   editingId,
   editingTitle,
@@ -229,24 +231,23 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
           width: isCollapsed ? 0 : sidebarWidth,
           transition: isResizing
             ? 'none'
-            : 'width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease',
+            : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
-        className={`relative z-10 flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)] ${
-          isCollapsed ? 'overflow-hidden opacity-0 border-r-0 pointer-events-none' : 'opacity-100'
+        className={`relative z-10 flex shrink-0 overflow-hidden bg-[var(--card)] ${
+          isCollapsed
+            ? 'border-r-0 pointer-events-none'
+            : 'border-r border-[var(--border)]'
         }`}
       >
-        {/* Header: Top-Left Sidebar Toggle (matching video UX) + Counter */}
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border)] px-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={onCollapse}
-              title="Hide sidebar (Ctrl+B)"
-              aria-label="Hide sidebar"
-              className="group/toggle relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] active:scale-95"
-            >
-              <PanelLeft className="h-4 w-4" />
-            </button>
+        {/* Fixed-width inner drawer container prevents text squishing while sliding open/closed */}
+        <div
+          style={{ width: sidebarWidth }}
+          className={`flex h-full shrink-0 flex-col transition-opacity duration-150 ${
+            isCollapsed ? 'opacity-0' : isAboutToCollapse ? 'opacity-55' : 'opacity-100'
+          }`}
+        >
+          {/* Top Row: left space reserved for the stationary top-left PanelLeft toggle button + Counter on right */}
+          <div className="flex h-12 shrink-0 items-center justify-end border-b border-[var(--border)] pl-12 pr-3">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="flex h-6 min-w-[24px] px-1.5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--muted)] text-[11px] font-semibold text-[var(--foreground)] tabular-nums">
                 {currentCounterNumber}
@@ -254,10 +255,21 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
               <span className="text-xs text-[var(--muted-foreground)] font-medium">of {totalCount}</span>
             </div>
           </div>
-        </div>
 
-        {/* Compact Sidebar Search */}
-        <div className="px-3 pt-2.5 pb-1.5">
+          {/* Primary + New Chat action inside sidebar (easy one-hand access, matching reference UX) */}
+          <div className="px-3 pt-2.5 pb-1">
+            <button
+              type="button"
+              onClick={onNewConversation}
+              className="flex h-8 w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)]/65 px-2.5 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--muted)] active:scale-[0.99] shadow-2xs cursor-pointer"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <span className="truncate">New chat</span>
+            </button>
+          </div>
+
+          {/* Compact Sidebar Search */}
+          <div className="px-3 pt-1.5 pb-1.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
             <input
@@ -295,7 +307,7 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
 
           {groupedConversations.map((group) => (
             <div key={group.label} className="space-y-1.5">
-              <div className="px-2 pt-0.5 text-[11px] font-medium text-[var(--muted-foreground)]/85">
+              <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--muted-foreground)]/90">
                 {group.label}
               </div>
 
@@ -307,7 +319,7 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
                     key={item.id}
                     onMouseEnter={(e) => handleRowEnter(item, e.currentTarget)}
                     onClick={() => onOpenConversation(item.id)}
-                    className={`group relative flex items-center gap-2 rounded-xl border px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors duration-100 focus-within:ring-2 focus-within:ring-[var(--accent)]/35 ${
+                    className={`group relative flex items-center gap-2.5 rounded-xl border px-2.5 py-2.5 text-xs font-medium leading-snug cursor-pointer transition-colors duration-100 focus-within:ring-2 focus-within:ring-[var(--accent)]/35 ${
                       isActive
                         ? 'bg-[var(--accent-soft)] border-[var(--accent)]/35 text-[var(--foreground)] shadow-sm ring-1 ring-[var(--accent)]/15'
                         : isHovered
@@ -391,17 +403,18 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
             </span>
           )}
         </div>
+        </div>
 
-        {/* Full-height Draggable Resize Handle (stretch 210..420px; drag past <130px snaps closed) */}
+        {/* Full-height Draggable Resize Handle (stretch 210..420px; drag past <110px snaps closed) */}
         {!isCollapsed && (
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize sidebar"
-            title="Drag to resize sidebar (drag far left to hide, double-click to reset)"
+            title="Drag to resize sidebar (drag inward to hide, double-click to reset)"
             onMouseDown={onStartResize}
             onDoubleClick={onResetWidth}
-            className="group/resize absolute top-0 -right-1.5 z-30 flex h-full w-3 cursor-col-resize items-center justify-center select-none"
+            className="group/resize absolute top-0 right-0 z-30 flex h-full w-2.5 cursor-col-resize items-center justify-end select-none"
           >
             <div
               className={`h-full w-[2px] transition-colors duration-150 ${
@@ -564,9 +577,6 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar({
                   <div>
                     <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--foreground)]">
                       <label htmlFor="rename-conversation-textarea">New title</label>
-                      <span className="text-[10px] text-[var(--muted-foreground)]">
-                        {editingTitle.length}/180
-                      </span>
                     </div>
                     <textarea
                       id="rename-conversation-textarea"

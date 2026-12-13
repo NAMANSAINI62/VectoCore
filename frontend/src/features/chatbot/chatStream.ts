@@ -1,4 +1,6 @@
 import { EventStreamContentType, fetchEventSource } from '@microsoft/fetch-event-source';
+import type { FactVerificationTelemetry } from '@/components/execution/VerificationAuditPanel';
+import type { MessageExecutionTrace } from './executionTrace';
 
 export type Message = {
   id: string;
@@ -6,21 +8,34 @@ export type Message = {
   content: string;
   provider?: string | null;
   model_id?: string | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  latency_ms?: number | null;
+  status?: string;
   created_at?: string;
   status_text?: string;
   switched_note?: string;
   is_error?: boolean;
+  execution_trace?: MessageExecutionTrace;
   cache_telemetry?: {
     hit: boolean;
     cache_type: string;
     cache_source?: string;
+    detected_language?: string;
     effective_response_language?: string;
     similarity_score?: number;
     lookup_latency_ms: number;
+    total_latency_ms?: number;
+    llm_latency_ms?: number | null;
     saved_tokens?: number;
+    matched_query?: string | null;
+    current_query?: string | null;
+    input_tokens?: number;
+    output_tokens?: number;
     memory_used?: boolean;
     memory_window_messages?: number;
     memory_tokens?: number;
+    fact_verification?: FactVerificationTelemetry | null;
   };
 };
 
