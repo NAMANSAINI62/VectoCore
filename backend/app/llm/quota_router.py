@@ -48,6 +48,9 @@ _MODEL_QUOTA_POLICIES: dict[str, ModelQuotaPolicy] = {
     "openai/gpt-oss-120b": ModelQuotaPolicy(rpm_limit=30, rpd_limit=1000, tpm_limit=8_000),
     "command-a-03-2025": ModelQuotaPolicy(rpm_limit=5, rpd_limit=1000),
     "baidu/ernie-5.5-flash-preview:free": ModelQuotaPolicy(rpm_limit=20, rpd_limit=50),
+    "gpt-4.1-mini": ModelQuotaPolicy(rpm_limit=60, rpd_limit=2000, tpm_limit=200_000),
+    "o4-mini": ModelQuotaPolicy(rpm_limit=30, rpd_limit=1000, tpm_limit=100_000),
+    "DeepSeek-V3.2-Speciale": ModelQuotaPolicy(rpm_limit=30, rpd_limit=1000, tpm_limit=150_000),
 }
 
 

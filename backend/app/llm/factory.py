@@ -74,5 +74,14 @@ def get_chat_model(provider: str, model: str, *, streaming: bool = True) -> Base
                 max_completion_tokens=4096,
             )
         ),
+        "azure": lambda: ChatOpenAI(
+            model=model,
+            api_key=settings.AZURE_FOUNDRY_API_KEY,
+            base_url=settings.AZURE_FOUNDRY_BASE_URL.rstrip("/"),
+            timeout=settings.OPENROUTER_TIMEOUT_SECONDS,
+            max_retries=1,
+            streaming=streaming,
+            stream_usage=True,
+        ),
     }
     return builders[provider]()

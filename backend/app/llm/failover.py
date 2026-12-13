@@ -7,6 +7,7 @@ from app.llm.catalog import (
     ModelOption,
     available_models,
     classify_query_intent_and_complexity,
+    get_model_tier,
     is_valid_model_pair,
     provider_supports_memory,
     settings,
@@ -16,31 +17,37 @@ from app.llm.quota_router import _QUOTA_ROUTER
 _GEMINI_TIER_RANKINGS: dict[str, tuple[str, ...]] = {
     "deep_research": (
         "gemini-3-flash-preview",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-flash-lite-latest",
     ),
     "balanced": (
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-flash-lite-latest",
-        "gemini-3-flash-preview",
     ),
     "fast": (
-        "gemini-3.1-flash-lite",
         "gemini-3.1-flash-lite-preview",
         "gemini-flash-lite-latest",
-        "gemini-3.5-flash-lite",
-        "gemini-3-flash-preview",
+    ),
+}
+
+_CROSS_TIER_BACKUPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "deep_research": (
+        ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+        ("groq", "openai/gpt-oss-120b"),
+    ),
+    "balanced": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("cohere", "command-a-03-2025"),
+    ),
+    "fast": (
+        ("nvidia", "nvidia/nemotron-3.5-bolt-e4b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
     ),
 }
 
 
 def _ordered_tier_backups(all_opts: list[ModelOption], tier: str) -> list[ModelOption]:
-    """Order Gemini concrete models by tier performance ranking, followed by configured fast backups."""
-    by_pair = {(opt.provider, opt.id): opt for opt in all_opts}
+    """Order backup models strictly within the requested tier (free backups before paid Azure)."""
+    same_tier_opts = [opt for opt in all_opts if opt.tier == tier]
+    by_pair = {(opt.provider, opt.id): opt for opt in same_tier_opts}
     ordered: list[ModelOption] = []
     seen: set[tuple[str, str]] = set()
 
@@ -52,25 +59,23 @@ def _ordered_tier_backups(all_opts: list[ModelOption], tier: str) -> list[ModelO
             seen.add(sig)
             ordered.append(opt)
 
-    for model_id in _GEMINI_TIER_RANKINGS.get(tier, _GEMINI_TIER_RANKINGS["balanced"]):
+    for model_id in _GEMINI_TIER_RANKINGS.get(tier, ()):
         _add(by_pair.get(("gemini", model_id)))
 
-    for opt in all_opts:
+    for opt in same_tier_opts:
         if opt.provider == "gemini":
             _add(opt)
 
-    cross_backups = (
-        ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b")
-        if tier == "deep_research"
-        else ("nvidia", "nvidia/nemotron-3.5-bolt-e4b"),
-        ("nvidia", "nvidia/nemotron-3.5-bolt-e4b"),
-        ("groq", "openai/gpt-oss-120b") if tier == "deep_research" else ("groq", "openai/gpt-oss-20b"),
-        ("groq", "openai/gpt-oss-20b"),
-    )
-    for backup_pair in cross_backups:
+    for backup_pair in _CROSS_TIER_BACKUPS.get(tier, ()):
         _add(by_pair.get(backup_pair))
-    for opt in all_opts:
-        _add(opt)
+
+    # Remaining non-Azure models in the same tier first, then Azure models in the same tier last
+    for opt in same_tier_opts:
+        if opt.provider != "azure":
+            _add(opt)
+    for opt in same_tier_opts:
+        if opt.provider == "azure":
+            _add(opt)
     return ordered
 
 
@@ -82,13 +87,19 @@ def build_fallback_candidates(
     history_len: int = 0,
     require_memory: bool = False,
 ) -> list[ModelOption]:
-    """Build dynamic intent-aware candidate chain, optionally restricted to STM-eligible providers."""
-    tier, _ = classify_query_intent_and_complexity(message, history_len=history_len)
+    """Build strict same-tier candidate chain so failover never crosses Deep Research / Balanced / Fast tabs."""
+    selected_tier = get_model_tier(provider, model)
+    if not selected_tier:
+        selected_tier, _ = classify_query_intent_and_complexity(message, history_len=history_len)
+
     all_opts = [
         opt for opt in available_models()
         if catalog._is_provider_configured(opt.provider)
         and (not require_memory or opt.supports_short_term_memory)
     ]
+    tier_opts = [opt for opt in all_opts if opt.tier == selected_tier]
+    scoped_opts = tier_opts if tier_opts else all_opts
+
     ordered: list[ModelOption] = []
     seen: set[tuple[str, str]] = set()
 
@@ -98,15 +109,15 @@ def build_fallback_candidates(
             seen.add(sig)
             ordered.append(opt)
 
-    for opt in all_opts:
+    for opt in scoped_opts:
         if opt.provider == provider and opt.id == model:
             _add(opt)
     if provider != "gemini":
-        for opt in all_opts:
+        for opt in scoped_opts:
             if opt.provider == provider and opt.id != model:
                 _add(opt)
 
-    for opt in _ordered_tier_backups(all_opts, tier):
+    for opt in _ordered_tier_backups(scoped_opts, selected_tier):
         _add(opt)
     return ordered
 

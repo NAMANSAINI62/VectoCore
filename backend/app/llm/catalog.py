@@ -36,10 +36,16 @@ def provider_supports_memory(provider: str) -> bool:
 
 _MODEL_UI_TIERS: dict[str, str] = {
     "gemini-3-flash-preview": "deep_research",
+    "gpt-4.1-mini": "deep_research",
     "gemini-3.5-flash-lite": "balanced",
-    "gemini-3.1-flash-lite": "fast",
+    "gemini-3.1-flash-lite": "balanced",
     "gemini-3.1-flash-lite-preview": "fast",
     "gemini-flash-lite-latest": "fast",
+    "o4-mini": "balanced",
+    "DeepSeek-V3.2-Speciale": "deep_research",
+    "DeepSeek-V3.2": "deep_research",
+    "DeepSeek-V4-Flash": "fast",
+    "DeepSeek-V4-Pro": "deep_research",
 }
 
 _MODEL_LABELS: dict[str, str] = {
@@ -54,6 +60,12 @@ _MODEL_LABELS: dict[str, str] = {
     "command-a-03-2025": "Command A",
     "nvidia/nemotron-3.5-super-vl-120b-a12b": "Nemotron 120B",
     "nvidia/nemotron-3.5-bolt-e4b": "Nemotron Bolt",
+    "gpt-4.1-mini": "GPT-4.1 Mini",
+    "o4-mini": "o4-mini",
+    "DeepSeek-V3.2-Speciale": "DeepSeek V3.2 Speciale",
+    "DeepSeek-V3.2": "DeepSeek V3.2",
+    "DeepSeek-V4-Flash": "DeepSeek V4 Flash",
+    "DeepSeek-V4-Pro": "DeepSeek V4 Pro",
 }
 
 _DEEP_RESEARCH_INTENT_RE = re.compile(
@@ -159,6 +171,9 @@ def _is_provider_configured(provider: str) -> bool:
         "gemini": lambda: bool(settings.GEMINI_API_KEY.strip()),
         "cohere": lambda: bool(settings.COHERE_API_KEY.strip()),
         "nvidia": lambda: bool(settings.NVIDIA_API_KEY.strip()),
+        "azure": lambda: bool(
+            settings.AZURE_FOUNDRY_API_KEY.strip() and settings.AZURE_FOUNDRY_BASE_URL.strip()
+        ),
     }
     return checks.get(provider, lambda: False)()
 
@@ -170,6 +185,7 @@ def available_models() -> list[ModelOption]:
         ("gemini", settings.GEMINI_AVAILABLE_MODELS),
         ("cohere", settings.COHERE_AVAILABLE_MODELS),
         ("nvidia", settings.NVIDIA_AVAILABLE_MODELS),
+        ("azure", settings.AZURE_FOUNDRY_AVAILABLE_MODELS),
     )
     return [
         ModelOption(
@@ -187,7 +203,7 @@ def available_models() -> list[ModelOption]:
 def provider_options() -> list[dict[str, object]]:
     providers: list[dict[str, object]] = []
     all_models = available_models()
-    for provider in ("groq", "openrouter", "gemini", "cohere", "nvidia"):
+    for provider in ("groq", "openrouter", "gemini", "cohere", "nvidia", "azure"):
         entries = [item for item in all_models if item.provider == provider]
         if entries:
             providers.append(
