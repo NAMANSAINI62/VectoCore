@@ -16,6 +16,7 @@ class DiscoveredMCPTool:
     description: str
     input_schema: dict[str, Any] = field(default_factory=dict)
     read_only: bool = True
+    category: str = "general"
 
 
 class MCPToolRegistry:
@@ -31,6 +32,7 @@ class MCPToolRegistry:
         *,
         allowlisted_tools: list[str],
         read_only: bool = True,
+        category: str = "general",
     ) -> list[DiscoveredMCPTool]:
         """Register only tools explicitly present in `allowlisted_tools`."""
         self.clear_server(server_name)
@@ -54,6 +56,7 @@ class MCPToolRegistry:
                 description=desc or "",
                 input_schema=dict(schema or {}),
                 read_only=read_only,
+                category=category,
             )
             self._tools[ns] = entry
             registered.append(entry)

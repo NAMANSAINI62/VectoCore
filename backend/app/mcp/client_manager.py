@@ -22,6 +22,7 @@ logger = logging.getLogger("app.mcp.client_manager")
 class MCPServerHealth:
     name: str
     transport: str
+    category: str = "general"
     status: str = "UNAVAILABLE"  # READY | UNAVAILABLE
     tools: list[str] = field(default_factory=list)
     last_error: str | None = None
@@ -69,11 +70,13 @@ class MCPClientManager:
                     raw_tools,
                     allowlisted_tools=cfg.allowlisted_tools,
                     read_only=cfg.read_only,
+                    category=cfg.category,
                 )
                 self._sessions[cfg.name] = session
                 self._health[cfg.name] = MCPServerHealth(
                     name=cfg.name,
                     transport=cfg.transport,
+                    category=cfg.category,
                     status="READY",
                     tools=[t.namespaced_name for t in registered],
                 )
@@ -94,6 +97,7 @@ class MCPClientManager:
                     self._health[cfg.name] = MCPServerHealth(
                         name=cfg.name,
                         transport=cfg.transport,
+                        category=cfg.category,
                         status="UNAVAILABLE",
                         last_error=err_msg,
                     )

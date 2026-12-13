@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
-import html
 import ipaddress
 import json
 import re
 import socket
 from urllib.parse import urljoin, urlparse
 
+from bs4 import BeautifulSoup, Comment
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from app.mcp.servers.base import TIMEOUT_SEC as _TIMEOUT_SEC, redact_secrets
+
 mcp = MCPServer("fetch")
 
 _MAX_BYTES = 2_097_152
-_TIMEOUT_SEC = 10.0
 _MAX_REDIRECTS = 5
 _USER_AGENT = "VectoCoreBot/1.0 (+https://github.com/NAMANSAINI62/VectoCore)"
 
@@ -52,77 +53,61 @@ def resolve_and_validate_host(hostname: str) -> str:
     return safe_ips[0]
 
 
-def _strip_html_fragment(fragment: str, *, strip_chrome: bool = True, strip_header: bool = True) -> str:
-    cleaned = re.sub(r"<!--.*?-->", " ", fragment, flags=re.DOTALL)
-    cleaned = re.sub(
-        r"<(head|script|style|noscript|template|svg|iframe)[^>]*>.*?</\1>",
-        " ",
-        cleaned,
-        flags=re.IGNORECASE | re.DOTALL,
+_NOISE_TAGS = ("head", "script", "style", "noscript", "template", "svg", "iframe")
+_CHROME_WITH_HEADER = ("nav", "header", "footer", "aside")
+_CHROME_NO_HEADER = ("nav", "footer", "aside")
+
+
+def _extract_soup_text(node: BeautifulSoup, *, strip_chrome: bool = True, strip_header: bool = True) -> str:
+    clone = BeautifulSoup(str(node), "html.parser")
+    for comment in clone.find_all(string=lambda s: isinstance(s, Comment)):
+        comment.extract()
+    drop_tags = list(_NOISE_TAGS) + (
+        list(_CHROME_WITH_HEADER if strip_header else _CHROME_NO_HEADER) if strip_chrome else []
     )
-    if strip_chrome:
-        chrome_tags = "nav|header|footer|aside" if strip_header else "nav|footer|aside"
-        cleaned = re.sub(
-            rf"<({chrome_tags})[^>]*>.*?</\1>",
-            " ",
-            cleaned,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-    # Preserve line boundaries across block tags so verbatim quotes stay inside one block
-    cleaned = re.sub(
-        r"</?(?:p|div|li|ul|ol|tr|td|th|br|hr|section|article|blockquote|h[1-6])[^>]*>",
-        "\n",
-        cleaned,
-        flags=re.IGNORECASE,
-    )
-    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-    cleaned = html.unescape(cleaned)
-    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+    for tag in clone.find_all(drop_tags):
+        tag.decompose()
+    raw = clone.get_text(separator="\n")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
     return "\n".join(ln for ln in lines if ln)
 
 
-def _extract_meta_description(raw_html: str) -> str:
-    patterns = (
-        r'<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]+content=["\']([^"\']+)["\']',
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:name|property)=["\'](?:description|og:description)["\']',
-    )
-    for pat in patterns:
-        m = re.search(pat, raw_html, re.IGNORECASE)
-        if m:
-            desc = re.sub(r"\s+", " ", html.unescape(m.group(1))).strip()
+def _extract_meta_description(soup: BeautifulSoup) -> str:
+    for attr in ("name", "property"):
+        tag = soup.find("meta", attrs={attr: re.compile(r"^(?:og:)?description$", re.I)})
+        if tag and tag.get("content"):
+            desc = re.sub(r"\s+", " ", str(tag["content"])).strip()
             if len(desc) >= 20:
                 return desc[:400]
     return ""
 
 
 def _html_to_text(raw_html: str) -> tuple[str, str]:
-    title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.IGNORECASE | re.DOTALL)
-    title = re.sub(r"\s+", " ", html.unescape(title_match.group(1))).strip() if title_match else ""
-    meta_desc = _extract_meta_description(raw_html)
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    title = re.sub(r"\s+", " ", soup.title.get_text()).strip() if soup.title else ""
+    meta_desc = _extract_meta_description(soup)
 
     body_text = ""
-    for tag in ("main", "article"):
-        m = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", raw_html, re.IGNORECASE | re.DOTALL)
-        if m:
-            candidate = _strip_html_fragment(m.group(1), strip_chrome=True, strip_header=False)
+    for tag_name in ("main", "article"):
+        if section := soup.find(tag_name):
+            candidate = _extract_soup_text(section, strip_chrome=True, strip_header=False)
             if len(candidate) >= 200:
                 body_text = candidate
                 break
 
     if not body_text:
-        body_text = _strip_html_fragment(raw_html, strip_chrome=True, strip_header=True)
+        body_text = _extract_soup_text(soup, strip_chrome=True, strip_header=True)
     if len(body_text) < 200:
-        fallback_text = _strip_html_fragment(raw_html, strip_chrome=True, strip_header=False)
-        if len(fallback_text) > len(body_text):
-            body_text = fallback_text
+        fallback = _extract_soup_text(soup, strip_chrome=True, strip_header=False)
+        if len(fallback) > len(body_text):
+            body_text = fallback
     if len(body_text) < 120:
-        plain_text = _strip_html_fragment(raw_html, strip_chrome=False)
-        if len(plain_text) > len(body_text):
-            body_text = plain_text
+        plain = _extract_soup_text(soup, strip_chrome=False)
+        if len(plain) > len(body_text):
+            body_text = plain
 
     if meta_desc and meta_desc.lower() not in body_text[:600].lower():
         body_text = f"{meta_desc} — {body_text}" if body_text else meta_desc
-
     return title[:120], body_text
 
 
@@ -194,7 +179,7 @@ async def get_page(url: str) -> str:
     except httpx.TimeoutException as exc:
         raise ToolError("Request timed out while fetching the page.") from exc
     except (ValueError, httpx.HTTPError) as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(redact_secrets(str(exc))) from exc
 
 
 if __name__ == "__main__":

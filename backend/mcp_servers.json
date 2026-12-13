@@ -2,6 +2,7 @@
   "servers": [
     {
       "name": "fetch",
+      "category": "fetch",
       "transport": "stdio",
       "command": "python",
       "args": ["-m", "app.mcp.servers.web_fetch_server"],
@@ -12,6 +13,7 @@
     },
     {
       "name": "search",
+      "category": "search",
       "transport": "stdio",
       "command": "python",
       "args": ["-m", "app.mcp.servers.web_search_server"],

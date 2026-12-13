@@ -18,6 +18,7 @@ class MCPServerConfig(BaseModel):
     """Configuration for a single MCP server connection."""
 
     name: str = Field(min_length=1, max_length=64)
+    category: str = Field(default="general", min_length=1, max_length=32)
     transport: Literal["stdio", "streamable_http"] = "stdio"
     command: str | None = None
     args: list[str] = Field(default_factory=list)
