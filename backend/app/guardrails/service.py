@@ -373,16 +373,42 @@ class GuardrailsService:
 
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-        # Combine input verdict and pii verdict respecting each layer's independent mode
-        if in_verdict.effective_decision in (Decision.BLOCK, Decision.FALLBACK, Decision.REQUIRE_REVIEW):
-            return in_verdict.model_copy(
+        # Combine input verdict and pii verdict respecting each layer's independent mode.
+        # If local PII/secret scanning already produced a specific non-degraded block/fallback
+        # (or remote input detectors degraded while local PII/secret found a real category),
+        # preserve the real secret/PII category rather than masking it as "guardrails_degraded".
+        pii_blocked = pii_verdict.effective_decision in (
+            Decision.BLOCK,
+            Decision.FALLBACK,
+            Decision.REQUIRE_REVIEW,
+        )
+        in_blocked = in_verdict.effective_decision in (
+            Decision.BLOCK,
+            Decision.FALLBACK,
+            Decision.REQUIRE_REVIEW,
+        )
+        if pii_blocked and (not in_blocked or in_verdict.reason_category == "guardrails_degraded"):
+            return pii_verdict.model_copy(
                 update={
+                    "layer": "input",
                     "latency_ms": wall_ms,
                     "layer_results": all_results,
                     "degraded": in_verdict.degraded or pii_verdict.degraded,
                 }
             )
-        if pii_verdict.effective_decision in (Decision.BLOCK, Decision.FALLBACK, Decision.REQUIRE_REVIEW):
+        if in_blocked:
+            effective_reason = in_verdict.reason_category
+            if effective_reason == "guardrails_degraded" and pii_verdict.reason_category:
+                effective_reason = pii_verdict.reason_category
+            return in_verdict.model_copy(
+                update={
+                    "reason_category": effective_reason,
+                    "latency_ms": wall_ms,
+                    "layer_results": all_results,
+                    "degraded": in_verdict.degraded or pii_verdict.degraded,
+                }
+            )
+        if pii_blocked:
             return pii_verdict.model_copy(
                 update={
                     "layer": "input",
