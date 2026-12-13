@@ -43,14 +43,19 @@ export function RegisterForm() {
   };
 
   return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-[var(--background)] px-4 py-8 text-[var(--foreground)]">
+    <div className="flex min-h-[100dvh] items-center justify-center bg-[var(--background)] px-4 py-6 text-[var(--foreground)]">
       <div className="w-full max-w-[420px] rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-sm sm:p-7">
         <div className="text-center">
-          <div
-            className="mx-auto mb-3.5 flex h-10 w-10 items-center justify-center rounded-xl"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
-          >
-            <Layers className="h-5 w-5" strokeWidth={1.75} />
+          <div className="mb-4 inline-flex items-center justify-center gap-2.5">
+            <span
+              className="flex h-9 w-9 items-center justify-center rounded-xl shadow-xs"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
+            >
+              <Layers className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+            </span>
+            <span className="text-lg font-semibold tracking-tight text-[var(--foreground)]">
+              VectoCore
+            </span>
           </div>
           <h1 className="text-xl font-medium tracking-tight text-[var(--foreground)]">Create Account</h1>
           <p className="mt-1 text-xs text-[var(--muted-foreground)]">Continue with Google or create a password</p>

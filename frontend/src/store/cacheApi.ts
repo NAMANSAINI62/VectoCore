@@ -1,4 +1,5 @@
 import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
+import type { FactVerificationTelemetry } from '@/components/execution/VerificationAuditPanel';
 
 export interface CacheEntry {
   id: string;
@@ -77,6 +78,7 @@ export interface TelemetryItem {
   response_preview?: string | null;
   error_type?: string | null;
   error_message?: string | null;
+  fact_verification?: FactVerificationTelemetry | null;
   semantic_match_insights?: SemanticMatchInsights | null;
   created_at: string;
 }

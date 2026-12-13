@@ -3,59 +3,54 @@
 @tailwind utilities;
 
 @layer base {
+  html,
   body {
-    letter-spacing: 0.01em;
-    word-spacing: 0.08em;
-    line-height: 1.55;
+    letter-spacing: normal;
+    word-spacing: normal;
+    line-height: 1.6;
     font-kerning: normal;
     text-rendering: optimizeLegibility;
+    font-feature-settings: "kern" 1, "liga" 1;
   }
 
   h1, h2, h3, h4, h5, h6 {
-    letter-spacing: 0.005em;
-    word-spacing: 0.08em;
+    letter-spacing: -0.01em;
+    word-spacing: normal;
     line-height: 1.35;
   }
 
-  p, label, li, td, th, button, input, textarea, select {
-    letter-spacing: 0.01em;
-    word-spacing: 0.07em;
+  p, label, li, td, th, button, input, textarea, select, span, a {
+    letter-spacing: normal;
+    word-spacing: normal;
   }
-}
-
-/* Prevent tight negative letter-spacing from crowding characters */
-.tracking-tight,
-.tracking-tighter {
-  letter-spacing: 0.005em !important;
-  word-spacing: 0.08em;
 }
 
 /* Recharts graph labels, axis ticks, legends, and tooltips spacing */
 .recharts-text,
 .recharts-cartesian-axis-tick-value {
-  letter-spacing: 0.02em;
-  word-spacing: 0.1em;
+  letter-spacing: 0.01em;
+  word-spacing: 0.04em;
   font-size: 11px;
 }
 
 .recharts-legend-wrapper {
-  padding-top: 8px;
+  padding-top: 10px;
 }
 
 .recharts-legend-item {
-  margin-right: 16px !important;
+  margin-right: 18px !important;
 }
 
 .recharts-legend-item-text {
   margin-left: 6px;
-  letter-spacing: 0.015em;
-  word-spacing: 0.08em;
+  letter-spacing: 0.01em;
+  word-spacing: 0.03em;
 }
 
 .recharts-default-tooltip {
-  line-height: 1.6;
-  letter-spacing: 0.01em;
-  word-spacing: 0.06em;
+  line-height: 1.65;
+  letter-spacing: normal;
+  word-spacing: normal;
   padding: 10px 14px !important;
 }
 
@@ -284,7 +279,7 @@
 body {
   color: var(--foreground);
   background-color: var(--background);
-  font-family: "Instrument Sans Variable", "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-inter), var(--font-devanagari), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   transition: background-color 180ms ease, color 180ms ease;
@@ -400,6 +395,64 @@ body {
   animation: page-enter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Animated SVG connector dashes for Pipeline Flow Diagram */
+@keyframes pipeline-dash {
+  from {
+    stroke-dashoffset: 16;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.pipeline-flow-line {
+  animation: pipeline-dash 1.1s linear infinite;
+}
+
+/* Calm GPU-composited entrance for chat messages */
+@keyframes message-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.message-enter {
+  animation: message-enter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 4-bar animated equalizer for live execution & voice cards */
+@keyframes eq-bar-bounce {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: center;
+  animation: eq-bar-bounce 1s ease-in-out infinite;
+}
+
+@keyframes caret-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.caret-blink {
+  animation: caret-blink 0.9s step-end infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .floating-field__label,
   .strength-bar-fill {
@@ -408,7 +461,11 @@ body {
 
   .pin-box-pop,
   .chart-enter,
-  .page-enter {
+  .page-enter,
+  .pipeline-flow-line,
+  .message-enter,
+  .eq-bar,
+  .caret-blink {
     animation: none;
   }
 }
