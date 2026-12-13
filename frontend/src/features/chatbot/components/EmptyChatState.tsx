@@ -1,6 +1,6 @@
 'use client';
 
-import { Globe, Layers, Sparkles, TrendingUp, Zap } from 'lucide-react';
+import { Globe, Layers, Rocket, Sparkles, TrendingUp } from 'lucide-react';
 
 const STARTER_PROMPTS = [
   {
@@ -16,16 +16,18 @@ const STARTER_PROMPTS = [
     icon: TrendingUp,
   },
   {
-    title: 'Deep Concept Explainer',
-    description: 'Break down complex ideas with clear real-world analogies',
-    prompt: 'Explain how modern AI agents use tools and memory through a clear real-world analogy.',
-    icon: Sparkles,
+    title: 'Future Tech & Innovation',
+    description: 'Robotics, quantum, space, and trending open-source tech',
+    prompt:
+      'What are the latest breakthroughs in robotics, quantum computing, space exploration, future transportation, and trending GitHub open-source frameworks or programming language updates?',
+    icon: Rocket,
   },
   {
-    title: 'Decision & Tradeoff Brief',
-    description: 'Compare real-world options with pros, cons, and takeaways',
-    prompt: 'Compare open-weight self-hosted AI models versus managed cloud APIs for a growing company.',
-    icon: Layers,
+    title: 'Startup & Innovation Radar',
+    description: 'Fresh startup ideas, market gaps, and business models',
+    prompt:
+      "Give me today's fresh, unique startup ideas and market-gap opportunities for everyday life and small businesses, each with Problem, Solution, Target Users, Business Model, and Growth Opportunity.",
+    icon: Sparkles,
   },
 ] as const;
 

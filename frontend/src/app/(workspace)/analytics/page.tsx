@@ -8,7 +8,6 @@ import {
 } from '@/store/cacheApi';
 import { useAppSelector } from '@/store';
 import { buildDateRangeQueryParams } from '@/store/dateRangeSlice';
-import { PipelineFlowDiagram } from '@/components/dashboard/PipelineFlowDiagram';
 import {
   CacheDistributionChart,
   CacheHitRateChart,
@@ -281,8 +280,6 @@ export default function AnalyticsPage() {
       {/* Overview & Trends */}
       {(activeTab === 'overview' || activeTab === 'all') && (
         <div className="space-y-4">
-          <PipelineFlowDiagram stats={stats} isLoading={isLoading} />
-
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <CacheHitRateChart
               trends={trends}
