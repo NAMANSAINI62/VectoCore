@@ -472,3 +472,35 @@ def test_guardrails_execute_tool_respects_max_output_chars_and_scans_full_payloa
         assert MAX_TOOL_CALLS_PER_REQUEST == 3
     finally:
         _TOOL_TTL_CACHE.clear()
+
+
+
+def test_parse_result_date_uses_snippet_full_date_over_bare_title_year() -> None:
+    today = date(2026, 12, 8)
+    item = {
+        "published_date": None,
+        "url": "https://techjacksolutions.com/ai-brief/nvidia-nemotron-4",
+        "title": "NVIDIA Nemotron 4 & Kyber Galaxy: GTC Washington 2026",
+        "content": "NVIDIA announced the Nemotron 4 family on December 1, 2026 at GTC Washington.",
+    }
+    assert parse_result_date(item, today=today) == date(2026, 12, 1)
+
+
+def test_sanitize_strips_echoed_mcp_prompt_and_simulated_tool_calls() -> None:
+    from app.chatbot.nodes.generate import _sanitize_model_artifacts
+
+    leaked = (
+        "I'll search for who introduced the Nemotron 4 announcement.\n"
+        "[S1] web_search: Nemotron 4 announcement speaker\n"
+        " web_search: NVIDIA Nemotron 4 Jensen Huang\n"
+        " nvidianews.nvidia.com: NVIDIA Open Models Advance Frontier\n\n"
+        "[LIVE MCP TOOL RESULTS — ALREADY RETRIEVED FOR YOU | Today's Date: Dec 8, 2026]\n"
+        "FRESHNESS_STATUS: partial\n"
+        "NEWEST_SOURCE_DATE: Dec 8, 2026\n"
+        "CRITICAL: Live web results are ALREADY provided below.\n"
+        "<untrusted_tool_fetch_tool_results>\n...\n</untrusted_fetch_tool_results>\n"
+        "</untrusted_tool_output>\n\n"
+        "Based on the retrieved sources, I can now answer definitively.Kari Briski announced it."
+    )
+    out = _sanitize_model_artifacts(leaked, used_live_mcp=True)
+    assert out == "Kari Briski announced it."

@@ -239,7 +239,7 @@ def test_gemini_proactive_and_reactive_model_failover(monkeypatch: pytest.Monkey
             assert policy.rpm_soft_cap <= 10
         assert registry._MODEL_QUOTA_POLICIES["gemini-3-flash-preview"].rpm_soft_cap == 4
 
-        # 1. Proactive switch at <= 10 RPM soft cap for fast query
+        # 1. Proactive switch at <= 10 RPM soft cap stays strictly inside Balanced tier
         for _ in range(10):
             router.record_request("gemini", "gemini-3.5-flash-lite")
 
@@ -250,21 +250,24 @@ def test_gemini_proactive_and_reactive_model_failover(monkeypatch: pytest.Monkey
         assert next_mod == "gemini-3.1-flash-lite"
         assert reason is not None and "RPM" in reason
 
-        # Fill 3.1 too (10 RPM) -> advances to gemini-3.1-flash-lite-preview, then gemini-flash-lite-latest
+        # Fill 3.1 too (10 RPM) -> advances to another Balanced model (NEVER crosses into Fast or Deep Research!)
         for _ in range(10):
             router.record_request("gemini", "gemini-3.1-flash-lite")
         next_prov2, next_mod2, reason2 = registry.select_best_model_candidate(
             "gemini", "gemini-3.5-flash-lite", message="Hi"
         )
-        assert (next_prov2, next_mod2) == ("gemini", "gemini-3.1-flash-lite-preview")
+        assert registry.get_model_tier(next_prov2, next_mod2) == "balanced"
+        assert next_mod2 not in ("gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest", "gemini-3-flash-preview", "gpt-4.1-mini")
         assert reason2 is not None
 
+        # Fast tier stays strictly inside Fast tier
         for _ in range(10):
             router.record_request("gemini", "gemini-3.1-flash-lite-preview")
         next_prov3, next_mod3, reason3 = registry.select_best_model_candidate(
-            "gemini", "gemini-3.5-flash-lite", message="Hi"
+            "gemini", "gemini-3.1-flash-lite-preview", message="Hi"
         )
         assert (next_prov3, next_mod3) == ("gemini", "gemini-flash-lite-latest")
+        assert registry.get_model_tier(next_prov3, next_mod3) == "fast"
         assert reason3 is not None
 
         # 2. Reactive 429 failover inside generate_response
@@ -360,7 +363,23 @@ def test_gemini_intent_complexity_dynamic_routing():
             "gemini-3-flash-preview",
             message="Design a distributed architecture step-by-step with tradeoffs.",
         )
-        assert (prov_c2, mod_c2) == ("gemini", "gemini-3.5-flash-lite")
+        # Strict same-tier failover: Deep Research only fails over to another Deep Research model
+        assert registry.get_model_tier(prov_c2, mod_c2) == "deep_research"
+        assert (prov_c2, mod_c2) != ("gemini", "gemini-3-flash-preview")
+
+        # Strict same-tier isolation check across all 3 tiers (Deep Research, Balanced, Fast)
+        for sample_prov, sample_mod, expected_tier in (
+            ("azure", "gpt-4.1-mini", "deep_research"),
+            ("gemini", "gemini-3-flash-preview", "deep_research"),
+            ("gemini", "gemini-3.5-flash-lite", "balanced"),
+            ("gemini", "gemini-3.1-flash-lite", "balanced"),
+            ("gemini", "gemini-flash-lite-latest", "fast"),
+        ):
+            chain = registry.build_fallback_candidates(sample_prov, sample_mod, message="Test")
+            assert len(chain) >= 1
+            assert all(opt.tier == expected_tier for opt in chain), (
+                f"Cross-tier leak for {sample_prov}:{sample_mod}: {[(o.id, o.tier) for o in chain]}"
+            )
 
         # Fast short query stays on requested Gemini 3.1 Flash-Lite
         prov_f, mod_f, reason_f = registry.select_best_model_candidate(
@@ -412,14 +431,26 @@ def test_tier_response_depth_policies():
     )
     assert tier_groq_heavy == "deep_research"
 
+    tier_azure_deep, _ = registry.resolve_effective_tier(
+        "azure", "gpt-4.1-mini", message="What is Redis?"
+    )
+    assert tier_azure_deep == "deep_research"
+    assert "DEEP RESEARCH TIER" in build_tier_response_policy(tier_azure_deep)
+
     tier_balanced, _ = registry.resolve_effective_tier(
         "gemini", "gemini-3.5-flash-lite", message="Deep research on caching"
     )
     assert tier_balanced == "balanced"
     assert "BALANCED TIER" in build_tier_response_policy(tier_balanced)
 
-    tier_fast, _ = registry.resolve_effective_tier(
+    tier_31_balanced, _ = registry.resolve_effective_tier(
         "gemini", "gemini-3.1-flash-lite", message="Explain distributed caching architecture"
+    )
+    assert tier_31_balanced == "balanced"
+    assert "BALANCED TIER" in build_tier_response_policy(tier_31_balanced)
+
+    tier_fast, _ = registry.resolve_effective_tier(
+        "gemini", "gemini-flash-lite-latest", message="Explain distributed caching architecture"
     )
     assert tier_fast == "fast"
     assert "FAST TIER" in build_tier_response_policy(tier_fast)

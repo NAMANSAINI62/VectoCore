@@ -13,6 +13,7 @@ from app.config.settings import get_settings
 from app.api.v1.router import api_router
 from app.database.base import Base
 from app.database.session import async_session_factory, engine
+from sqlalchemy import text
 from app.api.v1.endpoints.chatbot import close_audio_client
 from app.cache.redis_client import close_redis_connection
 from app.services.cache_engine import purge_expired_cache_entries
@@ -70,10 +71,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     mcp_manager = get_mcp_client_manager()
     await mcp_manager.startup()
 
-    # Ensure base ORM tables exist; column evolutions are managed by Alembic migrations
+    # Ensure base ORM tables exist; apply idempotent additive column checks for PostgreSQL
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if conn.dialect.name == "postgresql":
+                await conn.execute(
+                    text("ALTER TABLE cache_telemetry ADD COLUMN IF NOT EXISTS fact_verification JSONB")
+                )
         logger.info("PostgreSQL base tables verified successfully.")
     except Exception as exc:
         logger.error(f"Error ensuring database tables: {exc}")
