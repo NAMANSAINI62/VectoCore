@@ -3,20 +3,26 @@
 import React, { useMemo, useState, useTransition } from 'react';
 import {
   useGetCacheStatsQuery,
-  useGetModelsQuery,
+  useInspectTelemetryItemQuery,
   TelemetryItem,
 } from '@/store/cacheApi';
 import { useAppSelector } from '@/store';
 import { buildDateRangeQueryParams } from '@/store/dateRangeSlice';
+import { PipelineFlowDiagram } from '@/components/dashboard/PipelineFlowDiagram';
 import {
+  CacheDistributionChart,
   CacheHitRateChart,
   CacheTrendChart,
+  LatencyComparisonChart,
   LatencyPercentileChart,
-  ModelEfficiencyChart,
   TokenConsumptionChart,
   TokenSavingsChart,
 } from '@/components/charts';
-import { getBadgeLabel, getBadgeStyle } from '@/components/logs/TelemetryTraceModal';
+import {
+  TelemetryTraceModal,
+  getBadgeLabel,
+  getBadgeStyle,
+} from '@/components/logs/TelemetryTraceModal';
 import {
   Activity,
   BarChart3,
@@ -28,6 +34,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { getLanguageLabel } from '@/lib/languages';
+import { formatIstDate, formatIstTime } from '@/lib/dateTime';
+import { formatLatencyMs } from '@/components/charts/chartTheme';
 
 type AnalyticsTab = 'overview' | 'models' | 'activity' | 'all';
 
@@ -38,7 +46,19 @@ function formatCompact(n: number): string {
 export default function AnalyticsPage() {
   const { selectedDays, appliedCustom } = useAppSelector((state) => state.dateRange);
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('overview');
+  const [activityFilter, setActivityFilter] = useState<'all' | 'hits' | 'miss' | 'fetch' | 'blocked'>('all');
+  const [selectedActivity, setSelectedActivity] = useState<TelemetryItem | null>(null);
   const [isTabPending, startTabTransition] = useTransition();
+
+  const { data: inspectedActivity, isFetching: inspectingActivity } = useInspectTelemetryItemQuery(
+    selectedActivity?.id ?? '',
+    { skip: !selectedActivity?.id },
+  );
+  const activeTrace = selectedActivity
+    ? inspectedActivity && inspectedActivity.id === selectedActivity.id
+      ? inspectedActivity
+      : selectedActivity
+    : null;
 
   const queryParams = useMemo(
     () => buildDateRangeQueryParams(selectedDays, appliedCustom),
@@ -55,18 +75,27 @@ export default function AnalyticsPage() {
     refetchOnMountOrArgChange: 15,
   });
 
-  const { data: activeModels = [] } = useGetModelsQuery();
-
   const filteredModelUsage = useMemo(() => {
-    const raw = stats?.model_usage ?? [];
-    if (activeModels.length === 0) return raw;
-    const activeKeys = new Set(activeModels.map((m) => `${m.provider}:${m.id}`));
-    return raw.filter((m) => activeKeys.has(`${m.provider}:${m.model}`));
-  }, [stats?.model_usage, activeModels]);
+    // Include every model with recorded telemetry so token/request totals equal Overview & Logs exactly
+    return (stats?.model_usage ?? []).filter((m) => (m.requests ?? 0) > 0);
+  }, [stats?.model_usage]);
 
   const recentActivity: TelemetryItem[] = useMemo(
     () => stats?.recent_activity ?? [],
     [stats?.recent_activity],
+  );
+  const filteredActivity = useMemo(() => {
+    if (activityFilter === 'all') return recentActivity;
+    if (activityFilter === 'hits') {
+      return recentActivity.filter(
+        (item) => item.cache_status === 'exact_hit' || item.cache_status === 'semantic_hit',
+      );
+    }
+    return recentActivity.filter((item) => item.cache_status === activityFilter);
+  }, [recentActivity, activityFilter]);
+  const maxActivityLatency = useMemo(
+    () => Math.max(100, ...filteredActivity.map((item) => item.total_latency_ms ?? 0)),
+    [filteredActivity],
   );
   const trends = useMemo(() => stats?.daily_trends ?? [], [stats?.daily_trends]);
 
@@ -182,11 +211,11 @@ export default function AnalyticsPage() {
             className="text-2xl font-medium tracking-tight mt-2 tabular-nums"
             style={{ color: 'var(--stat-number, var(--foreground))' }}
           >
-            {isLoading ? '—' : `${Math.round(stats?.avg_hit_latency_ms ?? 0)}ms`}
+            {isLoading ? '—' : formatLatencyMs(stats?.avg_hit_latency_ms ?? 0)}
           </div>
           <div className="text-[11px] mt-1.5" style={{ color: 'var(--muted-foreground)' }}>
-            Exact: {Math.round(stats?.avg_exact_hit_latency_ms ?? 0)}ms · Miss:{' '}
-            {Math.round(stats?.avg_miss_latency_ms ?? 0)}ms
+            Exact: {formatLatencyMs(stats?.avg_exact_hit_latency_ms ?? 0)} · Miss:{' '}
+            {formatLatencyMs(stats?.avg_miss_latency_ms ?? 0)}
           </div>
         </div>
 
@@ -252,6 +281,8 @@ export default function AnalyticsPage() {
       {/* Overview & Trends */}
       {(activeTab === 'overview' || activeTab === 'all') && (
         <div className="space-y-4">
+          <PipelineFlowDiagram stats={stats} isLoading={isLoading} />
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <CacheHitRateChart
               trends={trends}
@@ -264,6 +295,34 @@ export default function AnalyticsPage() {
               isLoading={isLoading}
               isError={isError}
             />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-7">
+              <LatencyComparisonChart
+                avgExactHitLatencyMs={stats?.avg_exact_hit_latency_ms ?? 0}
+                avgSemanticHitLatencyMs={stats?.avg_semantic_hit_latency_ms}
+                avgHitLatencyMs={stats?.avg_hit_latency_ms ?? 0}
+                avgMissLatencyMs={stats?.avg_miss_latency_ms ?? 0}
+                avgOverallLatencyMs={stats?.avg_overall_latency_ms}
+                p50LatencyMs={stats?.p50_latency_ms}
+                isLoading={isLoading}
+                isError={isError}
+              />
+            </div>
+            <div className="lg:col-span-5">
+              <CacheDistributionChart
+                exactHits={stats?.exact_hits ?? 0}
+                semanticHits={stats?.semantic_hits ?? 0}
+                misses={stats?.cache_misses ?? 0}
+                blocked={stats?.blocked_requests ?? 0}
+                fetchCount={stats?.fetch_requests ?? 0}
+                totalRequests={stats?.total_requests ?? 0}
+                hitRatePct={stats?.hit_rate_pct}
+                isLoading={isLoading}
+                isError={isError}
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -291,20 +350,13 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {/* Models & Tokens (Balanced 2-column grid, filtered to active models) */}
+      {/* Models & Tokens (Full-width Token Split by Model) */}
       {(activeTab === 'models' || activeTab === 'all') && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <TokenConsumptionChart
-            modelUsage={filteredModelUsage}
-            isLoading={isLoading}
-            isError={isError}
-          />
-          <ModelEfficiencyChart
-            modelUsage={filteredModelUsage}
-            isLoading={isLoading}
-            isError={isError}
-          />
-        </div>
+        <TokenConsumptionChart
+          modelUsage={filteredModelUsage}
+          isLoading={isLoading}
+          isError={isError}
+        />
       )}
 
       {/* Recent Activity */}
@@ -313,7 +365,7 @@ export default function AnalyticsPage() {
           className="rounded-xl border p-4"
           style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
         >
-          <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
             <div>
               <h2
                 className="text-sm font-semibold flex items-center gap-2"
@@ -323,48 +375,63 @@ export default function AnalyticsPage() {
                 Cache Telemetry &amp; Activity
               </h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--muted-foreground)' }}>
-                Latest {recentActivity.length} cache execution records ordered newest first
+                Click any execution record to inspect full semantic match &amp; latency trace
               </p>
             </div>
-            <span
-              className="text-[11px] font-medium px-2.5 py-1 rounded-full border"
-              style={{
-                borderColor: 'var(--border)',
-                color: 'var(--muted-foreground)',
-                backgroundColor: 'var(--background)',
-              }}
-            >
-              Showing {recentActivity.length} recent
-            </span>
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'hits', label: 'Hits' },
+                  { id: 'miss', label: 'Miss' },
+                  { id: 'fetch', label: 'Fetch' },
+                  { id: 'blocked', label: 'Blocked' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setActivityFilter(opt.id)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    activityFilter === opt.id
+                      ? 'bg-[var(--accent)] text-[var(--accent-foreground)] font-semibold'
+                      : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {recentActivity.length === 0 ? (
+          {filteredActivity.length === 0 ? (
             <div
               className="py-8 text-center text-xs rounded-lg border border-dashed"
               style={{ borderColor: 'var(--border)', color: 'var(--muted-foreground)' }}
             >
-              {isLoading ? 'Loading recent cache telemetry...' : 'No telemetry records in this period.'}
+              {isLoading ? 'Loading recent cache telemetry...' : 'No telemetry records match this filter.'}
             </div>
           ) : (
-            <div className="custom-scrollbar max-h-[380px] overflow-y-auto space-y-2 pr-1">
-              {recentActivity.map((item) => {
+            <div className="custom-scrollbar max-h-[420px] overflow-y-auto space-y-2 pr-1">
+              {filteredActivity.map((item) => {
                 const badgeLabel = getBadgeLabel(item.cache_status);
                 const badgeStyle = getBadgeStyle(item.cache_status);
                 const isHit =
                   item.cache_status === 'exact_hit' || item.cache_status === 'semantic_hit';
-                const timestamp = item.created_at
-                  ? new Date(item.created_at).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                    })
-                  : '';
+                const latPct = Math.min(
+                  100,
+                  Math.max(4, Math.round(((item.total_latency_ms ?? 0) / maxActivityLatency) * 100)),
+                );
+                const dateLabel = item.created_at ? formatIstDate(item.created_at) : '';
+                const timeLabel = item.created_at ? formatIstTime(item.created_at) : '';
 
                 const reqKey = item.request_id ?? item.id;
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={reqKey}
-                    className="rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    onClick={() => setSelectedActivity(item)}
+                    className="w-full text-left rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 transition-colors hover:border-[var(--accent)]/45 hover:bg-[var(--muted)]/40 cursor-pointer"
                     style={{
                       backgroundColor: 'var(--background)',
                       borderColor: 'var(--border)',
@@ -382,7 +449,7 @@ export default function AnalyticsPage() {
                           className="text-[11px] font-mono shrink-0"
                           style={{ color: 'var(--muted-foreground)' }}
                         >
-                          req: {reqKey.slice(0, 8)}
+                          {reqKey.slice(0, 8)}
                         </span>
                         <span
                           className="text-xs font-medium truncate"
@@ -397,32 +464,47 @@ export default function AnalyticsPage() {
                         style={{ color: 'var(--muted-foreground)' }}
                       >
                         <span>Lang: {getLanguageLabel(item.detected_language || 'en')}</span>
-                        <span>Model: {item.model}</span>
+                        <span className="font-mono">{item.model}</span>
                         <span>
-                          Tokens: {item.input_tokens} in · {item.output_tokens} out
+                          {isHit
+                            ? `0 used · +${formatCompact(item.tokens_saved)} saved`
+                            : `${item.input_tokens} in · ${item.output_tokens} out`}
                         </span>
-                        {timestamp && <span>{timestamp}</span>}
+                        {dateLabel && <span>{dateLabel}</span>}
+                        {timeLabel && <span>{timeLabel} IST</span>}
                       </div>
                     </div>
 
-                    <div className="text-left sm:text-right shrink-0">
+                    <div className="w-full sm:w-44 text-left sm:text-right shrink-0 space-y-1">
                       <div
-                        className="text-xs font-medium tabular-nums"
+                        className="text-xs font-mono font-semibold tabular-nums"
                         style={{ color: 'var(--foreground)' }}
                       >
-                        {isHit ? `Cache: ${item.cache_lookup_latency_ms}ms · ` : ''}
-                        Total: {item.total_latency_ms}ms
+                        {isHit
+                          ? `${formatLatencyMs(item.cache_lookup_latency_ms)} hit`
+                          : formatLatencyMs(item.total_latency_ms)}
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--muted)]">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${latPct}%`,
+                            backgroundColor: isHit ? 'var(--chart-exact)' : 'var(--chart-miss)',
+                          }}
+                        />
                       </div>
                       <div
-                        className="text-[11px] tabular-nums"
+                        className="text-[10.5px] font-mono tabular-nums"
                         style={{
                           color: item.tokens_saved > 0 ? 'var(--hit-text)' : 'var(--muted-foreground)',
                         }}
                       >
-                        +{formatCompact(item.tokens_saved)} tokens saved
+                        {item.tokens_saved > 0
+                          ? `+${formatCompact(item.tokens_saved)} tok saved`
+                          : 'Click to inspect trace'}
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -430,6 +512,12 @@ export default function AnalyticsPage() {
         </div>
       )}
       </div>
+
+      <TelemetryTraceModal
+        activeLog={activeTrace}
+        inspecting={inspectingActivity}
+        onClose={() => setSelectedActivity(null)}
+      />
     </div>
   );
 }

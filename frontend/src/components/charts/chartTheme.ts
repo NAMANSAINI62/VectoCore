@@ -71,6 +71,10 @@ const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
   'gemini-3.1-flash-lite': '3.1 Flash-Lite',
   'gemini-3.1-flash-lite-preview': '3.1 Lite Prev',
   'baidu/ernie-5.5-flash-preview:free': 'ERNIE 5.5 Flash',
+  'gpt-4.1-mini': 'GPT-4.1 Mini',
+  'o4-mini': 'o4-mini',
+  'DeepSeek-V3.2-Speciale': 'DeepSeek V3.2',
+  'DeepSeek-V4-Flash': 'DeepSeek V4 Flash',
 };
 
 export function formatModelShortName(model: string): string {
@@ -83,7 +87,38 @@ export function formatModelShortName(model: string): string {
 }
 
 export function formatLatencyMs(ms: number): string {
-  if (!Number.isFinite(ms)) return '0ms';
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
-  return `${Math.round(ms)}ms`;
+  if (!Number.isFinite(ms)) return '0 ms';
+  const abs = Math.abs(ms);
+  if (abs >= 60_000) {
+    const mins = Math.floor(ms / 60_000);
+    const secs = ((ms % 60_000) / 1000).toFixed(1);
+    return `${mins}m ${secs} sec`;
+  }
+  if (abs >= 1000) {
+    const secs = ms / 1000;
+    return `${secs.toFixed(secs >= 10 ? 2 : 2)} sec`;
+  }
+  return `${Math.round(ms)} ms`;
+}
+
+export function formatLatencyBucketLabel(bucket: string): string {
+  const clean = (bucket || '').trim();
+  const rangeMatch = clean.match(/^(\d+)\s*-\s*(\d+)\s*ms$/i);
+  if (rangeMatch) {
+    const low = Number(rangeMatch[1]);
+    const high = Number(rangeMatch[2]);
+    if (low >= 1000 && high >= 1000) {
+      return `${low / 1000}–${high / 1000} sec`;
+    }
+    if (low < 1000 && high >= 1000) {
+      return `${low} ms – ${high / 1000} sec`;
+    }
+    return `${low}–${high} ms`;
+  }
+  const plusMatch = clean.match(/^(\d+)\s*ms\+$/i);
+  if (plusMatch) {
+    const val = Number(plusMatch[1]);
+    return val >= 1000 ? `${val / 1000} sec+` : `${val} ms+`;
+  }
+  return clean;
 }

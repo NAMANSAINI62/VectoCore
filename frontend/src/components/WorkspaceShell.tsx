@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/react';
@@ -90,15 +90,115 @@ function ThemeSwitcher() {
   );
 }
 
+export function WorkspaceBottomDock({ embedded = false }: { embedded?: boolean }) {
+  const pathname = usePathname();
+  const navRef = useRef<HTMLElement | null>(null);
+  const itemRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
+  const [indicator, setIndicator] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const activeHref =
+    navigation.find(({ href }) => pathname === href || (href !== '/' && pathname.startsWith(`${href}/`)))
+      ?.href ?? '/';
+
+  useEffect(() => {
+    const updateIndicator = () => {
+      const el = itemRefs.current[activeHref];
+      if (!el) return;
+      setIndicator({
+        left: el.offsetLeft,
+        top: el.offsetTop,
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+      });
+    };
+
+    updateIndicator();
+    const navEl = navRef.current;
+    if (!navEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateIndicator);
+    observer.observe(navEl);
+    return () => observer.disconnect();
+  }, [activeHref]);
+
+  return (
+    <div
+      className={
+        embedded
+          ? 'pointer-events-none shrink-0 px-2 pb-2.5 pt-1 sm:px-6 sm:pb-3.5'
+          : 'pointer-events-none sticky bottom-0 z-30 shrink-0 px-2 pb-2.5 pt-2 sm:px-6 sm:pb-4'
+      }
+    >
+      <nav
+        ref={navRef}
+        aria-label="Workspace bottom navigation"
+        className="pointer-events-auto relative mx-auto flex w-fit max-w-full items-center gap-0.5 overflow-x-auto custom-scrollbar rounded-2xl border border-[var(--border)] p-1 backdrop-blur-md sm:gap-1 sm:p-1.5"
+        style={{
+          backgroundColor: 'var(--dock-bg)',
+          boxShadow: 'var(--dock-shadow)',
+        }}
+      >
+        {indicator && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 z-0 rounded-xl bg-[var(--accent)] shadow-xs transition-[transform,width,height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            style={{
+              width: `${indicator.width}px`,
+              height: `${indicator.height}px`,
+              transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+            }}
+          />
+        )}
+        {navigation.map(({ label, shortLabel, href, icon: Icon }) => {
+          const active = href === activeHref;
+          return (
+            <Link
+              key={href}
+              ref={(el) => {
+                itemRefs.current[href] = el;
+              }}
+              href={href}
+              aria-label={label}
+              aria-current={active ? 'page' : undefined}
+              className={`group relative z-10 flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:shrink-0 sm:flex-row sm:gap-2 sm:px-3 lg:px-3.5 sm:py-2 sm:text-xs sm:font-semibold ${
+                active
+                  ? `${indicator ? '' : 'bg-[var(--accent)] shadow-xs '}text-[var(--accent-foreground)]`
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  active ? 'text-[var(--accent-foreground)]' : 'text-[var(--muted-foreground)] group-hover:text-[var(--foreground)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate max-w-full whitespace-nowrap">{shortLabel}</span>
+            </Link>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
+
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const isOverview = pathname === '/';
+  const showDateRange =
+    pathname === '/' ||
+    pathname === '/analytics' ||
+    pathname === '/cache' ||
+    pathname === '/models' ||
+    pathname === '/logs';
   const isPlayground = pathname === '/playground';
   const router = useRouter();
   const { user, loading, logout } = useAuth();
   const dispatch = useAppDispatch();
   const { selectedDays, appliedCustom } = useAppSelector((state) => state.dateRange);
-  const { data: statsData } = useGetCacheStatsQuery(undefined, { skip: !user || !isOverview });
+  const { data: statsData } = useGetCacheStatsQuery(undefined, { skip: !user || !showDateRange });
   const currentPage =
     navigation.find(({ href }) => pathname === href || (href !== '/' && pathname.startsWith(`${href}/`))) ??
     navigation[0];
@@ -145,7 +245,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-3">
-          {isOverview && (
+          {showDateRange && (
             <div className="hidden lg:block">
               <DateRangeFilter
                 selectedDays={selectedDays}
@@ -163,9 +263,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             className="hidden items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/70 px-2.5 py-1 text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--muted)] sm:flex"
           >
             <UserRound className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
-            <div className="min-w-0 leading-tight">
-              <div className="max-w-[160px] truncate font-medium">{user.full_name}</div>
-              <div className="max-w-[180px] truncate text-[10px] text-[var(--muted-foreground)]">{user.email}</div>
+            <div className="min-w-0 space-y-0.5 leading-snug">
+              <div className="max-w-[160px] truncate text-xs font-medium">{user.full_name}</div>
+              <div className="max-w-[180px] truncate text-[11px] text-[var(--muted-foreground)]">{user.email}</div>
             </div>
           </Link>
           <button
@@ -181,8 +281,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      {/* Mobile & Tablet Date Range Bar for Overview */}
-      {isOverview && (
+      {/* Mobile & Tablet Date Range Bar for data pages */}
+      {showDateRange && (
         <div className="border-b border-[var(--border)] bg-[var(--card)]/85 px-3 py-2 backdrop-blur sm:px-6 lg:hidden">
           <div className="mx-auto flex max-w-[1440px] items-center justify-end">
             <DateRangeFilter
@@ -208,42 +308,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
 
-      {/* Bottom Navigation Dock */}
-      <div className="pointer-events-none sticky bottom-0 z-30 shrink-0 px-2 pb-2.5 pt-2 sm:px-6 sm:pb-4">
-        <nav
-          aria-label="Workspace bottom navigation"
-          className="pointer-events-auto mx-auto grid w-full max-w-full grid-cols-7 items-center gap-0.5 rounded-2xl border border-[var(--border)] p-1 backdrop-blur-md sm:flex sm:w-fit sm:gap-1 sm:p-1.5"
-          style={{
-            backgroundColor: 'var(--dock-bg)',
-            boxShadow: 'var(--dock-shadow)',
-          }}
-        >
-          {navigation.map(({ label, shortLabel, href, icon: Icon }) => {
-            const active = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
-            return (
-              <Link
-                key={href}
-                href={href}
-                aria-label={label}
-                aria-current={active ? 'page' : undefined}
-                className={`group relative flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:shrink-0 sm:flex-row sm:gap-2 sm:px-3.5 sm:py-2 sm:text-xs sm:font-semibold ${
-                  active
-                    ? 'bg-[var(--accent)] text-[var(--accent-foreground)] shadow-xs'
-                    : 'text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    active ? 'text-[var(--accent-foreground)]' : 'text-[var(--muted-foreground)] group-hover:text-[var(--foreground)]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="truncate max-w-full whitespace-nowrap">{shortLabel}</span>
-              </Link>
-            );
-          })}
-        </nav>
-      </div>
+      {/* Bottom Navigation Dock (Playground embeds it inside the chat pane so it stays centered with the composer as the sidebar resizes) */}
+      {!isPlayground && <WorkspaceBottomDock />}
     </div>
   );
 }

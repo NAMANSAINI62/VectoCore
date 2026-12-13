@@ -6,6 +6,7 @@ import { useAppSelector } from '@/store';
 import { buildDateRangeQueryParams } from '@/store/dateRangeSlice';
 import { OverviewHero } from '@/components/dashboard/OverviewHero';
 import { DashboardKpiGrid } from '@/components/dashboard/DashboardKpiGrid';
+import { PipelineFlowDiagram } from '@/components/dashboard/PipelineFlowDiagram';
 import { QuickNavCards } from '@/components/dashboard/QuickNavCards';
 import {
   CacheDistributionChart,
@@ -32,8 +33,11 @@ export default function OverviewPage() {
       {/* Lightweight Theme-Aware Hero Banner */}
       <OverviewHero stats={stats} isLoading={isLoading} />
 
-      {/* 6 Core KPI Cards */}
+      {/* Core KPI Cards */}
       <DashboardKpiGrid stats={stats} isLoading={isLoading} />
+
+      {/* Interactive Request Pipeline Flow Diagram */}
+      <PipelineFlowDiagram stats={stats} isLoading={isLoading} />
 
       {/* Row 1: Primary Timeline (7 cols) + Hit Distribution Donut (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

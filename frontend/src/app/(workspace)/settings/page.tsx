@@ -1,21 +1,38 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from '@headlessui/react';
 import {
   Check,
+  ChevronDown,
   Cpu,
   Database,
   KeyRound,
   LoaderCircle,
   LogOut,
   Mail,
+  Mic,
   Palette,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   UserRound,
+  Volume2,
+  Zap,
 } from 'lucide-react';
-import { getSavedDefaultModel, saveDefaultModel } from '@/lib/preferences';
+import {
+  getSavedDefaultModel,
+  getTtsPlaybackRate,
+  getVoiceLanguage,
+  getVoicePolishEnabled,
+  saveDefaultModel,
+  saveTtsPlaybackRate,
+  saveVoiceLanguage,
+  saveVoicePolishEnabled,
+  type TtsPlaybackRate,
+  type VoiceLanguage,
+} from '@/lib/preferences';
 import { useAuth } from '@/features/auth/provider';
 import { authService } from '@/features/auth/service';
 import type { AuthMethods } from '@/features/auth/types';
@@ -224,6 +241,25 @@ export default function SettingsPage() {
     saveDefaultModel(provider, modelId);
     const match = models.find((m) => m.provider === provider && m.id === modelId);
     setModelMsg(`Default startup model saved: ${match?.name ?? modelId}.`);
+  };
+
+  // 5. Voice & Audio Preferences
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>('auto');
+  const [voicePolish, setVoicePolish] = useState(true);
+  const [ttsRate, setTtsRate] = useState<TtsPlaybackRate>('1.0');
+  const [voicePrefsMsg, setVoicePrefsMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVoiceLang(getVoiceLanguage());
+    setVoicePolish(getVoicePolishEnabled());
+    setTtsRate(getTtsPlaybackRate());
+  }, []);
+
+  const flashVoicePrefMsg = (msg: string) => {
+    setVoicePrefsMsg(msg);
+    window.setTimeout(() => {
+      setVoicePrefsMsg((prev) => (prev === msg ? null : prev));
+    }, 2500);
   };
 
   return (
@@ -585,21 +621,213 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <select
-            value={selectedModelKey}
-            onChange={(e) => setSelectedModelKey(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-          >
-            {models.map((m) => (
-              <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
-                {m.name} ({formatProviderLabel(m.provider)})
-              </option>
-            ))}
-          </select>
+          {(() => {
+            const selectedModel =
+              models.find((m) => `${m.provider}::${m.id}` === selectedModelKey) ?? models[0] ?? null;
+            return (
+              <Listbox value={selectedModelKey} onChange={setSelectedModelKey}>
+                <div className="relative">
+                  <ListboxButton className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-left transition hover:border-[var(--accent)]/50 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/35 cursor-pointer">
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--muted)]/60">
+                        {selectedModel?.provider === 'groq' ? (
+                          <Zap className="h-4 w-4 text-amber-500" />
+                        ) : (
+                          <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                        )}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-[var(--foreground)] leading-snug">
+                          {selectedModel ? selectedModel.name : 'Select a default model'}
+                        </span>
+                        {selectedModel && (
+                          <span className="mt-0.5 block truncate font-mono text-[11px] text-[var(--muted-foreground)] leading-snug">
+                            {formatProviderLabel(selectedModel.provider)} · {selectedModel.id}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {selectedModel && (
+                        <span className="hidden sm:inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--muted)]/60 px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)]">
+                          {formatProviderLabel(selectedModel.provider)}
+                        </span>
+                      )}
+                      <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+                    </span>
+                  </ListboxButton>
+
+                  <ListboxOptions
+                    anchor="top start"
+                    className="z-[60] mb-1.5 w-[var(--button-width)] max-h-72 overflow-y-auto custom-scrollbar rounded-2xl border border-[var(--border)] bg-[var(--card)] p-1.5 shadow-xl focus:outline-none"
+                  >
+                    {models.map((m) => {
+                      const optionKey = `${m.provider}::${m.id}`;
+                      const isCurrent = optionKey === selectedModelKey;
+                      return (
+                        <ListboxOption
+                          key={optionKey}
+                          value={optionKey}
+                          className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors data-[focus]:bg-[var(--muted)]/75 data-[selected]:bg-[var(--accent-soft)]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)]/75">
+                              {m.provider === 'groq' ? (
+                                <Zap className="h-3.5 w-3.5 text-amber-500" />
+                              ) : (
+                                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                              )}
+                            </span>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="truncate text-xs font-semibold text-[var(--foreground)] leading-snug">
+                                {m.name}
+                              </div>
+                              <div className="truncate font-mono text-[10.5px] text-[var(--muted-foreground)] leading-snug">
+                                {m.id}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-md border border-[var(--border)] bg-[var(--background)]/80 px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)]">
+                              {formatProviderLabel(m.provider)}
+                            </span>
+                            {isCurrent && (
+                              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-foreground)]">
+                                <Check className="h-3 w-3 stroke-[3]" />
+                              </span>
+                            )}
+                          </div>
+                        </ListboxOption>
+                      );
+                    })}
+                  </ListboxOptions>
+                </div>
+              </Listbox>
+            );
+          })()}
         </div>
       </section>
 
-      {/* 5. Appearance (5 Light Themes — 60-30-10 Palette) */}
+      {/* 5. Voice & Audio Preferences */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Mic className="h-4 w-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold text-[var(--foreground)]">Voice &amp; Audio Preferences</h2>
+          </div>
+          {voicePrefsMsg && (
+            <span className="text-xs font-medium text-[var(--accent)]">{voicePrefsMsg}</span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Voice Dictation Language */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-4 space-y-2.5">
+            <div>
+              <p className="text-xs font-semibold text-[var(--foreground)]">Voice Dictation Language</p>
+              <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                Language used when you click the microphone in AI Playground (Alt+M). Auto detects English, Hindi &amp; Hinglish automatically.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'en-IN', label: 'English' },
+                  { id: 'hi-IN', label: 'Hindi' },
+                  { id: 'hinglish', label: 'Hinglish' },
+                ] as const
+              ).map((opt) => {
+                const active = voiceLang === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setVoiceLang(opt.id);
+                      saveVoiceLanguage(opt.id);
+                      flashVoicePrefMsg(`Voice language set to ${opt.label}.`);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                        : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Read-Aloud TTS Playback Speed */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-4 space-y-2.5">
+            <div>
+              <p className="text-xs font-semibold text-[var(--foreground)] flex items-center gap-1.5">
+                <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Read-Aloud Speed (TTS)
+              </p>
+              <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                Playback speed when clicking the speaker icon on assistant replies.
+              </p>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['0.85', '1.0', '1.15', '1.25'] as const).map((rate) => {
+                const active = ttsRate === rate;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    onClick={() => {
+                      setTtsRate(rate);
+                      saveTtsPlaybackRate(rate);
+                      flashVoicePrefMsg(`Read-aloud speed set to ${rate}x.`);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium tabular-nums transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                        : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    {rate}x
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Voice Auto-Polish Toggle */}
+          <div className="md:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[var(--foreground)]">Auto-Polish Voice Transcripts</p>
+              <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5 leading-relaxed">
+                Automatically cleans filler words (&ldquo;um&rdquo;, &ldquo;matlab&rdquo;) &amp; fixes punctuation after voice recording. Includes a 1-click Undo option.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={voicePolish}
+              onClick={() => {
+                const next = !voicePolish;
+                setVoicePolish(next);
+                saveVoicePolishEnabled(next);
+                flashVoicePrefMsg(`Voice auto-polish ${next ? 'enabled' : 'disabled'}.`);
+              }}
+              className={`shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                voicePolish
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-foreground)]'
+                  : 'border-[var(--border)] bg-[var(--muted)] text-[var(--muted-foreground)]'
+              }`}
+            >
+              {voicePolish ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 6. Appearance (5 Light Themes — 60-30-10 Palette) */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">

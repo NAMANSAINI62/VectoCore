@@ -1,28 +1,15 @@
 'use client';
 
-import React, { memo, useMemo } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import React, { memo, useMemo, useState } from 'react';
 import { Cpu } from 'lucide-react';
 import { ModelUsageStat } from '@/store/cacheApi';
 import { ChartContainer } from '@/components/charts/ChartContainer';
 import {
-  AXIS_TICK_STYLE,
   CHART_COLORS,
   formatCompactNumber,
   formatModelShortName,
-  getChartAnimationProps,
-  GRID_PROPS,
 } from '@/components/charts/chartTheme';
 import { ChartLegend } from '@/components/analytics/ChartLegend';
-import { ChartTooltip } from '@/components/analytics/ChartTooltip';
 
 export interface TokenConsumptionChartProps {
   modelUsage: ModelUsageStat[];
@@ -35,93 +22,121 @@ export const TokenConsumptionChart = memo(function TokenConsumptionChart({
   isLoading = false,
   isError = false,
 }: TokenConsumptionChartProps) {
-  const data = useMemo(
-    () =>
-      modelUsage.map((m) => ({
-        ...m,
-        shortModel: formatModelShortName(m.model),
-      })),
-    [modelUsage]
-  );
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+
+  const rows = useMemo(() => {
+    const mapped = modelUsage
+      .map((m) => {
+        const input = m.input_tokens ?? 0;
+        const output = m.output_tokens ?? 0;
+        const saved = m.tokens_saved ?? 0;
+        const footprint = input + output + saved;
+        return {
+          ...m,
+          key: `${m.provider}:${m.model}`,
+          shortModel: formatModelShortName(m.model),
+          input,
+          output,
+          saved,
+          footprint,
+        };
+      })
+      .sort((a, b) => b.footprint - a.footprint)
+      .slice(0, 7);
+
+    const maxFootprint = Math.max(1, ...mapped.map((r) => r.footprint));
+    return mapped.map((r) => ({
+      ...r,
+      scalePct: Math.max(14, Math.round((r.footprint / maxFootprint) * 100)),
+      inPct: r.footprint > 0 ? (r.input / r.footprint) * 100 : 0,
+      outPct: r.footprint > 0 ? (r.output / r.footprint) * 100 : 0,
+      savPct: r.footprint > 0 ? (r.saved / r.footprint) * 100 : 0,
+    }));
+  }, [modelUsage]);
 
   return (
     <ChartContainer
-      title="Input vs Output Token Consumption"
-      description="Token volume consumed vs saved across active LLM models"
+      title="Per-Model Token Footprint"
+      description="Proportional Input, Output, and Cache-Saved token ribbons per active model"
       icon={<Cpu className="h-4 w-4" />}
       isLoading={isLoading}
       isError={isError}
-      isEmpty={data.length === 0}
+      isEmpty={rows.length === 0}
       emptyTitle="No model token usage recorded"
       emptyMessage="Send chat prompts using any configured LLM provider to inspect per-model token footprints."
       heightClass="h-64"
       legend={
         <ChartLegend
           items={[
-            { label: 'Input Tokens', color: CHART_COLORS.input },
-            { label: 'Output Tokens', color: CHART_COLORS.output },
-            { label: 'Tokens Saved', color: CHART_COLORS.exactHit },
+            { label: 'Input', color: CHART_COLORS.input },
+            { label: 'Output', color: CHART_COLORS.output },
+            { label: 'Saved by Cache', color: CHART_COLORS.exactHit },
           ]}
         />
       }
     >
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 12, left: -8, bottom: 0 }}>
-          <CartesianGrid {...GRID_PROPS} />
-          <XAxis
-            dataKey="shortModel"
-            interval={0}
-            angle={-30}
-            textAnchor="end"
-            height={68}
-            tickMargin={8}
-            tick={AXIS_TICK_STYLE}
-            axisLine={{ stroke: 'var(--border)' }}
-            tickLine={false}
-          />
-          <YAxis
-            tick={AXIS_TICK_STYLE}
-            tickFormatter={formatCompactNumber}
-            axisLine={false}
-            tickLine={false}
-          />
-          <Tooltip
-            cursor={{ fill: 'var(--muted)', opacity: 0.35 }}
-            content={({ active, payload }) => {
-              const row = (payload?.[0]?.payload as (ModelUsageStat & { shortModel: string }) | undefined);
-              return (
-                <ChartTooltip
-                  active={active}
-                  payload={payload}
-                  label={row ? `${row.provider}/${row.model}` : 'Model'}
-                  valueFormatter={(val) => `${val.toLocaleString()} tokens`}
-                />
-              );
-            }}
-          />
-          <Bar
-            dataKey="input_tokens"
-            name="Input Tokens"
-            fill={CHART_COLORS.input}
-            radius={[4, 4, 0, 0]}
-            {...getChartAnimationProps(0)}
-          />
-          <Bar
-            dataKey="output_tokens"
-            name="Output Tokens"
-            fill={CHART_COLORS.output}
-            radius={[4, 4, 0, 0]}
-            {...getChartAnimationProps(80)}
-          />
-          <Bar
-            dataKey="tokens_saved"
-            name="Tokens Saved"
-            fill={CHART_COLORS.exactHit}
-            radius={[4, 4, 0, 0]}
-            {...getChartAnimationProps(160)}
-          />
-        </BarChart>
-      </ResponsiveContainer>
+      <div className="custom-scrollbar flex h-full flex-col justify-start gap-3 overflow-y-auto pr-1">
+        {rows.map((row) => {
+          const dimmed = hoveredKey !== null && hoveredKey !== row.key;
+          return (
+            <div
+              key={row.key}
+              onMouseEnter={() => setHoveredKey(row.key)}
+              onMouseLeave={() => setHoveredKey(null)}
+              className={`space-y-1 transition-opacity duration-150 ${
+                dimmed ? 'opacity-40' : 'opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-semibold text-[var(--foreground)]">
+                    {row.shortModel}
+                  </span>
+                  <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--muted)]/60 px-1.5 py-0.5 text-[10px] font-medium uppercase text-[var(--muted-foreground)]">
+                    {row.provider}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span className="text-[var(--muted-foreground)]">
+                    {formatCompactNumber(row.input + row.output)} used
+                  </span>
+                  {row.saved > 0 && (
+                    <span className="font-semibold" style={{ color: 'var(--hit-text)' }}>
+                      +{formatCompactNumber(row.saved)} saved
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--muted)]/70">
+                <div
+                  className="flex h-full overflow-hidden rounded-full transition-[width] duration-700 ease-out"
+                  style={{ width: `${row.scalePct}%` }}
+                >
+                  {row.input > 0 && (
+                    <div
+                      style={{ width: `${row.inPct}%`, backgroundColor: CHART_COLORS.input }}
+                      title={`Input: ${row.input.toLocaleString()} tokens`}
+                    />
+                  )}
+                  {row.output > 0 && (
+                    <div
+                      style={{ width: `${row.outPct}%`, backgroundColor: CHART_COLORS.output }}
+                      title={`Output: ${row.output.toLocaleString()} tokens`}
+                    />
+                  )}
+                  {row.saved > 0 && (
+                    <div
+                      style={{ width: `${row.savPct}%`, backgroundColor: CHART_COLORS.exactHit }}
+                      title={`Saved by Cache: ${row.saved.toLocaleString()} tokens`}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </ChartContainer>
   );
 });

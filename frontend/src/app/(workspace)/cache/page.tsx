@@ -1,49 +1,53 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Dialog, DialogPanel } from '@headlessui/react';
+import { Database, Search, Trash2, X } from 'lucide-react';
 import {
   useGetCacheEntriesQuery,
   useDeleteCacheEntryMutation,
-  CacheEntry,
+  type CacheEntry,
 } from '@/store/cacheApi';
-import { useAppSelector } from '@/store';
-import { isIsoDateInRange } from '@/store/dateRangeSlice';
-import {
-  Check,
-  Copy,
-  Database,
-  Eye,
-  Globe,
-  Layers,
-  Search,
-  Trash2,
-  X,
-  Zap,
-} from 'lucide-react';
+import { useAppDispatch, useAppSelector } from '@/store';
+import { isIsoDateInRange, setDatePreset } from '@/store/dateRangeSlice';
 import {
   getLanguageLabel,
   QUICK_LANGUAGE_CODES,
   SUPPORTED_LANGUAGES,
 } from '@/lib/languages';
+import {
+  CacheAnalyticsStrip,
+  type CachePageMetrics,
+  type CacheSortBy,
+} from '@/components/cache/CacheAnalyticsStrip';
+import { CacheEntriesTable } from '@/components/cache/CacheEntriesTable';
+import { CacheModals } from '@/components/cache/CacheModals';
 
 export default function CachePage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [language, setLanguage] = useState('');
+  const [page, setPage] = useState(1);
+  const [selectedEntry, setSelectedEntry] = useState<CacheEntry | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<CacheEntry | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<CacheSortBy>('newest');
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const dispatch = useAppDispatch();
+  const { selectedDays, appliedCustom } = useAppSelector((state) => state.dateRange);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
     return () => window.clearTimeout(timer);
   }, [search]);
-  const [page, setPage] = useState(1);
-  const [selectedEntry, setSelectedEntry] = useState<CacheEntry | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<CacheEntry | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const quickLanguages = useMemo(
     () => SUPPORTED_LANGUAGES.filter((item) => QUICK_LANGUAGE_CODES.includes(item.code)),
-    []
+    [],
   );
 
   const selectLanguage = (code: string) => {
@@ -62,7 +66,7 @@ export default function CachePage() {
       pollingInterval: 30000,
       skipPollingIfUnfocused: true,
       refetchOnMountOrArgChange: 15,
-    }
+    },
   );
 
   const [deleteEntry, { isLoading: isDeleting }] = useDeleteCacheEntryMutation();
@@ -73,7 +77,36 @@ export default function CachePage() {
     if (selectedEntry?.id === confirmDelete.id) {
       setSelectedEntry(null);
     }
+    setSelectedIds((prev) => prev.filter((id) => id !== confirmDelete.id));
     setConfirmDelete(null);
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (selectedIds.length === 0 || isBulkDeleting) return;
+    const idsToDelete = [...selectedIds];
+    setIsBulkDeleting(true);
+    setBulkDeleteProgress({ done: 0, total: idsToDelete.length });
+    let hadError = false;
+    try {
+      for (let i = 0; i < idsToDelete.length; i += 1) {
+        const id = idsToDelete[i];
+        await deleteEntry(id).unwrap();
+        if (selectedEntry?.id === id) {
+          setSelectedEntry(null);
+        }
+        setSelectedIds((prev) => prev.filter((item) => item !== id));
+        setBulkDeleteProgress({ done: i + 1, total: idsToDelete.length });
+      }
+    } catch {
+      hadError = true;
+    } finally {
+      setIsBulkDeleting(false);
+      setBulkDeleteProgress(null);
+      if (!hadError) {
+        setConfirmBulkDelete(false);
+        setIsSelectMode(false);
+      }
+    }
   };
 
   const handleCopyResponse = async (entry: CacheEntry) => {
@@ -86,25 +119,76 @@ export default function CachePage() {
     }
   };
 
-  const { selectedDays, appliedCustom } = useAppSelector((state) => state.dateRange);
+  const pageItemCount = data?.items?.length ?? 0;
 
-  const filteredItems = useMemo(
-    () =>
-      (data?.items ?? []).filter((item) =>
-        isIsoDateInRange(item.created_at, selectedDays, appliedCustom),
-      ),
-    [data?.items, selectedDays, appliedCustom],
-  );
+  const filteredItems = useMemo(() => {
+    const base = (data?.items ?? []).filter((item) =>
+      isIsoDateInRange(item.created_at, selectedDays, appliedCustom),
+    );
+    if (sortBy === 'hits') {
+      return [...base].sort((a, b) => b.hit_count - a.hit_count);
+    }
+    if (sortBy === 'saved') {
+      return [...base].sort(
+        (a, b) =>
+          b.hit_count * (b.input_tokens + b.output_tokens) -
+          a.hit_count * (a.input_tokens + a.output_tokens),
+      );
+    }
+    return base;
+  }, [data?.items, selectedDays, appliedCustom, sortBy]);
 
-  const pageMetrics = useMemo(() => {
-    const items = filteredItems;
+  const hiddenByDateCount = Math.max(0, pageItemCount - filteredItems.length);
+  const isDateFilteredOnPage = pageItemCount > 0 && filteredItems.length < pageItemCount;
+
+  useEffect(() => {
+    const visibleIdSet = new Set(filteredItems.map((item) => item.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => visibleIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filteredItems]);
+
+  const allVisibleSelected =
+    filteredItems.length > 0 && selectedIds.length === filteredItems.length;
+  const someVisibleSelected =
+    selectedIds.length > 0 && selectedIds.length < filteredItems.length;
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allVisibleSelected ? [] : filteredItems.map((item) => item.id));
+  };
+
+  const toggleSelectEntry = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const exitSelectMode = () => {
+    setIsSelectMode(false);
+    setSelectedIds([]);
+  };
+
+  const pageMetrics = useMemo<CachePageMetrics>(() => {
     let hits = 0;
     let saved = 0;
-    for (const item of items) {
+    let reusedCount = 0;
+    let maxRowSaved = 1;
+    const langCounts = new Map<string, number>();
+    for (const item of filteredItems) {
       hits += item.hit_count;
-      saved += item.hit_count * (item.input_tokens + item.output_tokens);
+      const rowSaved = item.hit_count * (item.input_tokens + item.output_tokens);
+      saved += rowSaved;
+      if (rowSaved > maxRowSaved) maxRowSaved = rowSaved;
+      if (item.hit_count > 0) reusedCount += 1;
+      const label = getLanguageLabel(item.detected_language || 'en');
+      langCounts.set(label, (langCounts.get(label) ?? 0) + 1);
     }
-    return { count: items.length, hits, saved };
+    const languages = Array.from(langCounts.entries())
+      .map(([label, count]) => ({ code: label, label, count }))
+      .sort((a, b) => b.count - a.count);
+    const reusePct = filteredItems.length > 0 ? Math.round((reusedCount / filteredItems.length) * 100) : 0;
+    return { count: filteredItems.length, hits, saved, reusedCount, reusePct, maxRowSaved, languages };
   }, [filteredItems]);
 
   return (
@@ -123,106 +207,56 @@ export default function CachePage() {
             Inspect, filter, and invalidate stored prompt-response vectors across languages and models.
           </p>
         </div>
-      </div>
 
-      {/* 4-Column Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div
-          className="rounded-xl border p-4 flex flex-col justify-between"
-          style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span
-              className="text-xs font-medium"
-              style={{ color: 'var(--muted-foreground)' }}
+        <div className="flex items-center gap-2">
+          {!isSelectMode ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds([]);
+                setIsSelectMode(true);
+              }}
+              disabled={filteredItems.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--muted)] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              style={{
+                backgroundColor: 'var(--card)',
+                borderColor: 'var(--border)',
+                color: 'var(--foreground)',
+              }}
             >
-              Stored Entries
-            </span>
-            <Database className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-          </div>
-          <div
-            className="text-2xl font-medium tracking-tight mt-2 tabular-nums"
-            style={{ color: 'var(--stat-number, var(--foreground))' }}
-          >
-            {isLoading ? '—' : (data?.total ?? 0).toLocaleString()}
-          </div>
-          <div className="text-[11px] mt-1" style={{ color: 'var(--muted-foreground)' }}>
-            Showing {pageMetrics.count} on page {data?.page ?? 1}
-          </div>
-        </div>
-
-        <div
-          className="rounded-xl border p-4 flex flex-col justify-between"
-          style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span
-              className="text-xs font-medium"
-              style={{ color: 'var(--muted-foreground)' }}
+              <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+              Delete Entries
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={exitSelectMode}
+              disabled={isBulkDeleting}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--muted)] disabled:opacity-50 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--card)',
+                borderColor: 'var(--border)',
+                color: 'var(--muted-foreground)',
+              }}
             >
-              Page Reuse Hits
-            </span>
-            <Zap className="w-4 h-4" style={{ color: 'var(--hit-text)' }} />
-          </div>
-          <div
-            className="text-2xl font-medium tracking-tight mt-2 tabular-nums"
-            style={{ color: 'var(--stat-number, var(--foreground))' }}
-          >
-            {isLoading ? '—' : pageMetrics.hits.toLocaleString()}
-          </div>
-          <div className="text-[11px] mt-1" style={{ color: 'var(--muted-foreground)' }}>
-            Cumulative hits on visible entries
-          </div>
-        </div>
-
-        <div
-          className="rounded-xl border p-4 flex flex-col justify-between"
-          style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span
-              className="text-xs font-medium"
-              style={{ color: 'var(--muted-foreground)' }}
-            >
-              Page Tokens Saved
-            </span>
-            <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-          </div>
-          <div
-            className="text-2xl font-medium tracking-tight mt-2 tabular-nums"
-            style={{ color: 'var(--stat-number, var(--foreground))' }}
-          >
-            {isLoading ? '—' : pageMetrics.saved.toLocaleString()}
-          </div>
-          <div className="text-[11px] mt-1" style={{ color: 'var(--muted-foreground)' }}>
-            Input + output tokens avoided
-          </div>
-        </div>
-
-        <div
-          className="rounded-xl border p-4 flex flex-col justify-between"
-          style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span
-              className="text-xs font-medium"
-              style={{ color: 'var(--muted-foreground)' }}
-            >
-              Language Scope
-            </span>
-            <Globe className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-          </div>
-          <div
-            className="text-xl font-medium mt-2 truncate"
-            style={{ color: 'var(--stat-number, var(--foreground))' }}
-          >
-            {language ? getLanguageLabel(language) : 'All Languages'}
-          </div>
-          <div className="text-[11px] mt-1" style={{ color: 'var(--muted-foreground)' }}>
-            {quickLanguages.length} quick filters available
-          </div>
+              <X className="w-3.5 h-3.5" />
+              Cancel
+            </button>
+          )}
         </div>
       </div>
+
+      {/* KPI Strip + Reuse Gauge + Language Distribution */}
+      <CacheAnalyticsStrip
+        isLoading={isLoading}
+        totalEntries={data?.total ?? 0}
+        currentPage={data?.page ?? 1}
+        language={language}
+        quickLanguageCount={quickLanguages.length}
+        pageMetrics={pageMetrics}
+        sortBy={sortBy}
+        onSortChange={setSortBy}
+      />
 
       {/* Search & Language Filter Toolbar */}
       <div
@@ -306,409 +340,52 @@ export default function CachePage() {
         </div>
       </div>
 
-      {/* Entries Table */}
-      <div
-        className="rounded-xl border overflow-hidden"
-        style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-      >
-        {isLoading ? (
-          <div className="p-12 text-center text-xs" style={{ color: 'var(--muted-foreground)' }}>
-            Loading cache entries...
-          </div>
-        ) : !data || filteredItems.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
-            <Database className="w-8 h-8 mx-auto" style={{ color: 'var(--muted-foreground)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--foreground)' }}>
-              No Cache Entries Found
-            </h3>
-            <p className="text-xs max-w-sm mx-auto" style={{ color: 'var(--muted-foreground)' }}>
-              Ask questions in the AI Playground or adjust your search/language filter to inspect cached entries.
-            </p>
-          </div>
-        ) : (
-          <div className="custom-scrollbar max-h-[calc(100vh-370px)] min-h-[260px] overflow-y-auto overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead
-                className="sticky top-0 z-10 text-xs font-medium border-b"
-                style={{
-                  backgroundColor: 'var(--muted)',
-                  color: 'var(--muted-foreground)',
-                  borderColor: 'var(--border)',
-                }}
-              >
-                <tr>
-                  <th className="px-4 py-3">Cached Query</th>
-                  <th className="px-3 py-3">Model</th>
-                  <th className="px-3 py-3">Language</th>
-                  <th className="px-3 py-3">Hits</th>
-                  <th className="px-3 py-3">Tokens Saved</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                {filteredItems.map((entry) => {
-                  const totalSaved = entry.hit_count * (entry.input_tokens + entry.output_tokens);
-                  const tokensPerHit = entry.input_tokens + entry.output_tokens;
-                  return (
-                    <tr
-                      key={entry.id}
-                      onClick={() => setSelectedEntry(entry)}
-                      className="cursor-pointer transition-colors hover:bg-[var(--muted)]/45"
-                    >
-                      <td className="px-4 py-3 max-w-md relative group">
-                        <div
-                          className="font-medium truncate"
-                          style={{ color: 'var(--foreground)' }}
-                        >
-                          {entry.query}
-                        </div>
-                        <div
-                          className="pointer-events-none hidden group-hover:block absolute left-4 top-full z-30 mt-1 w-96 rounded-xl border p-3 text-xs shadow-lg whitespace-normal break-words"
-                          style={{
-                            backgroundColor: 'var(--card)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--foreground)',
-                          }}
-                        >
-                          {entry.query}
-                        </div>
-                        <div
-                          className="text-[11px] truncate mt-0.5"
-                          style={{ color: 'var(--muted-foreground)' }}
-                        >
-                          {entry.response.slice(0, 90)}
-                          {entry.response.length > 90 ? '…' : ''}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <span
-                          className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[11px] border"
-                          style={{
-                            backgroundColor: 'var(--background)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--foreground)',
-                          }}
-                        >
-                          {entry.model}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium border"
-                          style={{
-                            backgroundColor: 'var(--accent-soft)',
-                            color: 'var(--accent)',
-                            borderColor: 'var(--border)',
-                          }}
-                        >
-                          {getLanguageLabel(entry.detected_language)}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {entry.hit_count > 0 ? (
-                          <span
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums"
-                            style={{ backgroundColor: 'var(--hit-bg)', color: 'var(--hit-text)' }}
-                          >
-                            <Zap className="w-3 h-3" />
-                            {entry.hit_count}
-                          </span>
-                        ) : (
-                          <span
-                            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums border"
-                            style={{
-                              backgroundColor: 'var(--muted)',
-                              color: 'var(--muted-foreground)',
-                              borderColor: 'var(--border)',
-                            }}
-                          >
-                            0 · Stored
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 tabular-nums whitespace-nowrap">
-                        {entry.hit_count > 0 ? (
-                          <span className="font-semibold" style={{ color: 'var(--hit-text)' }}>
-                            +{totalSaved.toLocaleString()}
-                          </span>
-                        ) : (
-                          <span style={{ color: 'var(--muted-foreground)' }}>
-                            0 ({tokensPerHit.toLocaleString()}/hit)
-                          </span>
-                        )}
-                      </td>
-                      <td
-                        className="px-4 py-3 text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedEntry(entry)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border hover:bg-[var(--muted)] transition cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
-                          >
-                            <Eye className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                            Inspect
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete(entry)}
-                            disabled={isDeleting}
-                            className="p-1.5 rounded-md text-[var(--muted-foreground)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-                            aria-label="Delete entry"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+      {/* Entries Table & Pagination */}
+      <CacheEntriesTable
+        isLoading={isLoading}
+        items={filteredItems}
+        page={data?.page ?? page}
+        pageSize={data?.page_size ?? 15}
+        total={data?.total ?? 0}
+        totalPages={data?.total_pages ?? 1}
+        pageItemCount={pageItemCount}
+        hiddenByDateCount={hiddenByDateCount}
+        isDateFilteredOnPage={isDateFilteredOnPage}
+        maxRowSaved={pageMetrics.maxRowSaved}
+        isSelectMode={isSelectMode}
+        selectedIds={selectedIds}
+        allVisibleSelected={allVisibleSelected}
+        someVisibleSelected={someVisibleSelected}
+        isDeleting={isDeleting}
+        isBulkDeleting={isBulkDeleting}
+        onShowAllDates={() => dispatch(setDatePreset(undefined))}
+        onToggleSelectAll={toggleSelectAll}
+        onToggleSelectEntry={toggleSelectEntry}
+        onExitSelectMode={exitSelectMode}
+        onOpenBulkDelete={() => setConfirmBulkDelete(true)}
+        onSelectEntry={setSelectedEntry}
+        onRequestDeleteEntry={setConfirmDelete}
+        onPageChange={setPage}
+      />
 
-        {data && data.total_pages > 1 && (
-          <div
-            className="flex items-center justify-between px-4 py-2.5 border-t text-xs"
-            style={{ borderColor: 'var(--border)', color: 'var(--muted-foreground)' }}
-          >
-            <span>
-              Showing {(data.page - 1) * data.page_size + 1}–
-              {Math.min(data.page * data.page_size, data.total)} of {data.total}
-            </span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={data.page <= 1}
-                className="px-2.5 py-1 border rounded-md hover:bg-[var(--muted)] disabled:opacity-50 transition cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--card)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--foreground)',
-                }}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                onClick={() => setPage((p) => Math.min(data.total_pages, p + 1))}
-                disabled={data.page >= data.total_pages}
-                className="px-2.5 py-1 border rounded-md hover:bg-[var(--muted)] disabled:opacity-50 transition cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--card)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--foreground)',
-                }}
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Entry Detail Modal */}
-      <Dialog open={Boolean(selectedEntry)} onClose={() => setSelectedEntry(null)} className="relative z-50">
-        <div className="fixed inset-0 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs">
-          {selectedEntry && (
-            <DialogPanel
-              className="border rounded-2xl shadow-2xl max-w-2xl w-full p-4 sm:p-6 space-y-4 max-h-[85vh] overflow-y-auto custom-scrollbar"
-              style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <span
-                    className="text-xs font-medium"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    Cache Entry Detail
-                  </span>
-                  <h3 className="text-base font-medium mt-0.5" style={{ color: 'var(--foreground)' }}>
-                    {selectedEntry.query}
-                  </h3>
-                  <p
-                    className="text-[11px] font-mono mt-1 break-all"
-                    style={{ color: 'var(--muted-foreground)' }}
-                  >
-                    Normalized: {selectedEntry.normalized_query}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEntry(null)}
-                  className="p-1.5 rounded-lg hover:bg-[var(--muted)] transition cursor-pointer"
-                  style={{ color: 'var(--muted-foreground)' }}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div
-                className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-3 border-y text-xs"
-                style={{ borderColor: 'var(--border)' }}
-              >
-                <div>
-                  <span className="block text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-                    Language
-                  </span>
-                  <span className="font-semibold" style={{ color: 'var(--foreground)' }}>
-                    {getLanguageLabel(selectedEntry.detected_language)}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-                    Model
-                  </span>
-                  <span
-                    className="font-mono font-semibold truncate block"
-                    style={{ color: 'var(--foreground)' }}
-                    title={selectedEntry.model}
-                  >
-                    {selectedEntry.model}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-                    Hit Count
-                  </span>
-                  <span
-                    className="font-semibold tabular-nums"
-                    style={{ color: 'var(--stat-number, var(--foreground))' }}
-                  >
-                    {selectedEntry.hit_count} hits
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-                    Tokens (In / Out)
-                  </span>
-                  <span
-                    className="font-semibold tabular-nums"
-                    style={{ color: 'var(--foreground)' }}
-                  >
-                    {selectedEntry.input_tokens} / {selectedEntry.output_tokens}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label
-                    className="text-xs font-medium"
-                    style={{ color: 'var(--muted-foreground)' }}
-                  >
-                    Cached LLM Response
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyResponse(selectedEntry)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium hover:bg-[var(--muted)] transition cursor-pointer"
-                    style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
-                  >
-                    {copiedId === selectedEntry.id ? (
-                      <>
-                        <Check className="w-3 h-3" style={{ color: 'var(--hit-text)' }} />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        Copy
-                      </>
-                    )}
-                  </button>
-                </div>
-                <div
-                  className="custom-scrollbar p-4 border rounded-xl text-xs sm:text-sm whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto"
-                  style={{
-                    backgroundColor: 'var(--code-bg)',
-                    color: 'var(--code-text)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  {selectedEntry.response}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(selectedEntry)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Invalidate Entry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEntry(null)}
-                  className="px-4 py-1.5 text-xs font-semibold rounded-lg hover:opacity-90 transition cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--accent)',
-                    color: 'var(--accent-foreground)',
-                  }}
-                >
-                  Close
-                </button>
-              </div>
-            </DialogPanel>
-          )}
-        </div>
-      </Dialog>
-
-      {/* Delete Confirmation Modal */}
-      <Dialog open={Boolean(confirmDelete)} onClose={() => setConfirmDelete(null)} className="relative z-50">
-        <div className="fixed inset-0 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs">
-          {confirmDelete && (
-            <DialogPanel
-              className="border rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4"
-              style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-            >
-              <div>
-                <h3 className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>
-                  Invalidate Cache Entry?
-                </h3>
-                <p className="text-xs mt-1" style={{ color: 'var(--muted-foreground)' }}>
-                  Future similar prompts will execute a fresh LLM call until re-cached.
-                </p>
-                <div
-                  className="mt-3 p-2.5 rounded-lg border text-xs font-medium truncate"
-                  style={{
-                    backgroundColor: 'var(--background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--foreground)',
-                  }}
-                >
-                  {confirmDelete.query}
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(null)}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-[var(--muted)] transition cursor-pointer"
-                  style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmDelete}
-                  disabled={isDeleting}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-60 transition cursor-pointer"
-                >
-                  {isDeleting ? 'Deleting...' : 'Delete Entry'}
-                </button>
-              </div>
-            </DialogPanel>
-          )}
-        </div>
-      </Dialog>
+      {/* Detail & Delete Modals */}
+      <CacheModals
+        selectedEntry={selectedEntry}
+        confirmDelete={confirmDelete}
+        confirmBulkDelete={confirmBulkDelete}
+        selectedCount={selectedIds.length}
+        copiedId={copiedId}
+        isDeleting={isDeleting}
+        isBulkDeleting={isBulkDeleting}
+        bulkDeleteProgress={bulkDeleteProgress}
+        onCloseSelected={() => setSelectedEntry(null)}
+        onCopyResponse={(entry) => void handleCopyResponse(entry)}
+        onRequestDelete={setConfirmDelete}
+        onCloseConfirmDelete={() => setConfirmDelete(null)}
+        onConfirmDelete={() => void handleConfirmDelete()}
+        onCloseConfirmBulkDelete={() => setConfirmBulkDelete(false)}
+        onConfirmBulkDelete={() => void handleConfirmBulkDelete()}
+      />
     </div>
   );
 }

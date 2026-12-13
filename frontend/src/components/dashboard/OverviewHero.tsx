@@ -64,7 +64,7 @@ export function OverviewHero({ stats, isLoading }: OverviewHeroProps) {
         <div
           className="grid grid-cols-3 divide-x rounded-xl border px-2 py-3.5 sm:px-4"
           style={{
-            backgroundColor: 'rgba(255, 255, 255, 0.7)',
+            backgroundColor: 'color-mix(in srgb, var(--card) 78%, transparent)',
             borderColor: 'var(--hero-border)',
           }}
         >

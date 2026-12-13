@@ -1,10 +1,23 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Dialog, DialogPanel } from '@headlessui/react';
 import { SemanticMatchCandidateItem, TelemetryItem } from '@/store/cacheApi';
-import { X, Zap, Sparkles } from 'lucide-react';
+import { X } from 'lucide-react';
 import { getLanguageLabel } from '@/lib/languages';
+import { formatIstDateTime } from '@/lib/dateTime';
+import { formatLatencyMs } from '@/components/charts/chartTheme';
+import {
+  ExecutionTraceCard,
+  useTraceReplay,
+  type TracePreview,
+  type TraceStep,
+  type TraceTone,
+} from '@/components/execution/ExecutionTraceCard';
+import {
+  getVerificationBadge,
+  getVerificationDetail,
+} from '@/components/execution/VerificationAuditPanel';
 
 export function getBadgeLabel(status: string): string {
   const labels: Record<string, string> = {
@@ -33,7 +46,7 @@ export function getBadgeStyle(status: string): React.CSSProperties {
   return { backgroundColor: 'var(--miss-bg)', color: 'var(--miss-text)' };
 }
 
-function CodeBox({ children, maxH = 'max-h-44' }: { children: React.ReactNode; maxH?: string }) {
+function CodeBox({ children, maxH = 'max-h-40' }: { children: React.ReactNode; maxH?: string }) {
   return (
     <div
       className={`custom-scrollbar p-3 rounded-lg border border-[var(--border)] text-xs leading-relaxed ${maxH} overflow-y-auto whitespace-pre-wrap`}
@@ -47,15 +60,21 @@ function CodeBox({ children, maxH = 'max-h-44' }: { children: React.ReactNode; m
 function RejectedCandidatesList({ candidates }: { candidates: SemanticMatchCandidateItem[] }) {
   if (candidates.length === 0) return null;
   return (
-    <details className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5">
+    <details className="rounded-xl border border-[var(--border)] bg-[var(--background)]/70 p-3">
       <summary className="cursor-pointer text-[11px] font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] select-none">
         Rejected Semantic Candidates ({candidates.length})
       </summary>
       <div className="mt-2.5 space-y-2">
         {candidates.map((rej, idx) => (
-          <div key={`${rej.cache_entry_id || idx}-rej-${idx}`} className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--muted)]/30 space-y-1">
+          <div
+            key={`${rej.cache_entry_id || idx}-rej-${idx}`}
+            className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--miss-bg)', color: 'var(--miss-text)' }}>
+              <span
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                style={{ backgroundColor: 'var(--miss-bg)', color: 'var(--miss-text)' }}
+              >
                 {rej.intent_status || 'Incompatible'}
               </span>
               <span className="text-[11px] font-mono text-[var(--muted-foreground)]">
@@ -71,6 +90,182 @@ function RejectedCandidatesList({ candidates }: { candidates: SemanticMatchCandi
   );
 }
 
+function buildAuditTrace(activeLog: TelemetryItem): {
+  steps: TraceStep[];
+  tone: TraceTone;
+  statusLabel: string;
+  preview: TracePreview;
+  tokensLabel: string;
+} {
+  const status = activeLog.cache_status;
+  const insights = activeLog.semantic_match_insights ?? null;
+  const matched = insights?.matched_queries?.[0];
+  const simScore = matched?.similarity_score ?? activeLog.similarity_score ?? null;
+  const matchedQueryText =
+    matched?.previous_query || insights?.selected_previous_query || activeLog.matched_query || null;
+  const currentQuery = insights?.current_query || activeLog.query_preview;
+
+  const cacheLatency = formatLatencyMs(activeLog.cache_lookup_latency_ms ?? 0);
+  const llmLatencyMs =
+    activeLog.llm_latency_ms ??
+    Math.max(0, (activeLog.total_latency_ms ?? 0) - (activeLog.cache_lookup_latency_ms ?? 0));
+  const llmLatency = formatLatencyMs(llmLatencyMs);
+
+  const steps: TraceStep[] = [];
+
+  if (status === 'exact_hit') {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'violet', status: 'done', badge: 'Safe' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'done', detail: 'SHA-256 match', badge: cacheLatency },
+      { id: 'pgvector', label: 'Semantic vector match', subsystem: 'pgvector', tone: 'blue', status: 'skipped', detail: 'Resolved by Redis', badge: 'Skipped' },
+      { id: 'llm', label: 'LLM generation', subsystem: 'llm', tone: 'emerald', status: 'skipped', detail: 'Served from exact cache', badge: 'Skipped' },
+    );
+  } else if (status === 'semantic_hit') {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'violet', status: 'done', badge: 'Safe' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'miss', detail: 'Escalated to pgvector', badge: 'Miss' },
+      {
+        id: 'pgvector',
+        label: 'Semantic vector match & intent check',
+        subsystem: 'pgvector',
+        tone: 'blue',
+        status: 'done',
+        detail: matched?.intent_status || 'Intent compatible',
+        badge: simScore !== null ? `${(simScore * 100).toFixed(1)}% · ${cacheLatency}` : cacheLatency,
+      },
+      { id: 'llm', label: 'LLM generation', subsystem: 'llm', tone: 'emerald', status: 'skipped', detail: 'Served from pgvector', badge: 'Skipped' },
+    );
+  } else if (status === 'fetch') {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'violet', status: 'done', badge: 'Safe' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'skipped', detail: 'Live web query', badge: 'Skipped' },
+      { id: 'pgvector', label: 'Semantic vector match', subsystem: 'pgvector', tone: 'blue', status: 'skipped', detail: 'Live web query', badge: 'Skipped' },
+      { id: 'mcp', label: 'Live web research', subsystem: 'mcp', tone: 'blue', status: 'done', detail: 'Real-time sources fetched', badge: 'Fetched' },
+      { id: 'llm', label: 'Synthesize answer with LLM', subsystem: 'llm', tone: 'emerald', status: 'done', badge: llmLatency },
+    );
+    const fv = activeLog.fact_verification;
+    if (fv) {
+      const fvTone: TraceTone =
+        fv.status === 'verified'
+          ? 'emerald'
+          : fv.status === 'corrected' || fv.status === 'partial'
+            ? 'amber'
+            : 'blue';
+      steps.push({
+        id: 'fact_verify',
+        label: 'Fact verification',
+        subsystem: 'guardrails',
+        tone: fvTone,
+        status: fv.status === 'skipped' ? 'skipped' : 'done',
+        detail: getVerificationDetail(fv),
+        badge: getVerificationBadge(fv),
+      });
+    }
+  } else if (status === 'blocked') {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'rose', status: 'blocked', detail: activeLog.error_type || 'Policy triggered', badge: 'Blocked' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'skipped', detail: 'Stopped by guardrails', badge: 'Skipped' },
+      { id: 'pgvector', label: 'Semantic vector match', subsystem: 'pgvector', tone: 'blue', status: 'skipped', detail: 'Stopped by guardrails', badge: 'Skipped' },
+      { id: 'llm', label: 'LLM generation', subsystem: 'llm', tone: 'emerald', status: 'skipped', detail: 'Stopped by guardrails', badge: 'Skipped' },
+    );
+  } else if (status === 'error') {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'violet', status: 'done', badge: 'Safe' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'miss', badge: 'Miss' },
+      { id: 'pgvector', label: 'Semantic vector match', subsystem: 'pgvector', tone: 'blue', status: 'miss', badge: 'Miss' },
+      { id: 'llm', label: 'LLM generation', subsystem: 'llm', tone: 'rose', status: 'blocked', detail: activeLog.error_type || 'Upstream error', badge: 'Error' },
+    );
+  } else {
+    steps.push(
+      { id: 'guardrails', label: 'Guardrails & safety policy', subsystem: 'guardrails', tone: 'violet', status: 'done', badge: 'Safe' },
+      { id: 'redis', label: 'Exact cache lookup', subsystem: 'redis', tone: 'emerald', status: 'miss', detail: 'No exact key', badge: 'Miss' },
+      { id: 'pgvector', label: 'Semantic vector match', subsystem: 'pgvector', tone: 'blue', status: 'miss', detail: 'Below threshold', badge: cacheLatency },
+      { id: 'llm', label: 'Fresh LLM generation & cache store', subsystem: 'llm', tone: 'emerald', status: 'done', badge: llmLatency },
+    );
+  }
+
+  let tone: TraceTone = 'emerald';
+  let statusLabel = 'Complete';
+  let preview: TracePreview;
+
+  if (status === 'semantic_hit' && matchedQueryText && matchedQueryText.trim() !== currentQuery.trim()) {
+    tone = 'emerald';
+    statusLabel = 'Semantic Hit';
+    preview = {
+      kind: 'diff',
+      title: 'Matched Cached Query → Current Query',
+      subtitle: simScore !== null ? `${(simScore * 100).toFixed(1)}% match` : undefined,
+      before: matchedQueryText,
+      after: currentQuery,
+    };
+  } else if (status === 'exact_hit') {
+    tone = 'emerald';
+    statusLabel = 'Exact Redis Hit';
+    preview = {
+      kind: 'summary',
+      headline: '100% SHA-256 Exact Key Match',
+      detail: `Returned in ${cacheLatency} · +${activeLog.tokens_saved.toLocaleString()} tokens saved`,
+      tone: 'emerald',
+    };
+  } else if (status === 'semantic_hit') {
+    tone = 'emerald';
+    statusLabel = 'Semantic Hit';
+    preview = {
+      kind: 'summary',
+      headline: 'Matched cached intent in pgvector',
+      detail: `${simScore !== null ? `${(simScore * 100).toFixed(1)}% similarity · ` : ''}+${activeLog.tokens_saved.toLocaleString()} tokens saved`,
+      tone: 'emerald',
+    };
+  } else if (status === 'fetch') {
+    tone = 'blue';
+    statusLabel = 'Live Web + LLM';
+    preview = activeLog.fact_verification
+      ? {
+          kind: 'verification',
+          verification: activeLog.fact_verification,
+        }
+      : {
+          kind: 'search',
+          query: currentQuery,
+          sources: [{ label: 'MCP Live Web Tool', domain: `LLM ${llmLatency}` }],
+        };
+  } else if (status === 'blocked') {
+    tone = 'rose';
+    statusLabel = 'Blocked';
+    preview = {
+      kind: 'summary',
+      headline: 'Blocked by AI Guardrails',
+      detail: activeLog.error_message || 'Request stopped before reaching cache or LLM.',
+      tone: 'rose',
+    };
+  } else if (status === 'error') {
+    tone = 'rose';
+    statusLabel = 'Failed';
+    preview = {
+      kind: 'summary',
+      headline: activeLog.error_type || 'Execution failed',
+      detail: activeLog.error_message || 'Execution failed before a response could be cached.',
+      tone: 'rose',
+    };
+  } else {
+    tone = 'amber';
+    statusLabel = 'Cache Miss · LLM';
+    preview = {
+      kind: 'summary',
+      headline: 'Fresh LLM response generated & cached',
+      detail: `Cache lookup ${cacheLatency} · LLM generation ${llmLatency}`,
+      tone: 'amber',
+    };
+  }
+
+  const tokensLabel =
+    activeLog.tokens_saved > 0
+      ? `+${activeLog.tokens_saved.toLocaleString()} tok saved`
+      : `In ${activeLog.input_tokens.toLocaleString()} · Out ${activeLog.output_tokens.toLocaleString()}`;
+
+  return { steps, tone, statusLabel, preview, tokensLabel };
+}
+
 export function TelemetryTraceModal({
   activeLog,
   inspecting,
@@ -80,257 +275,142 @@ export function TelemetryTraceModal({
   inspecting: boolean;
   onClose: () => void;
 }) {
+  const audit = useMemo(() => (activeLog ? buildAuditTrace(activeLog) : null), [activeLog]);
+
+  const { replaying, startReplay, replayOverlay } = useTraceReplay(audit?.steps ?? null, {
+    resetKey: activeLog?.id ?? null,
+    stepIntervalMs: 520,
+  });
+
+  const displayedTrace = useMemo(() => {
+    if (!audit) return null;
+    if (replayOverlay) return replayOverlay;
+    return {
+      steps: audit.steps,
+      tone: audit.tone,
+      statusLabel: audit.statusLabel,
+      preview: audit.preview,
+      activeSubsystems: audit.steps
+        .filter((s) => s.status === 'done' || s.status === 'blocked')
+        .map((s) => s.subsystem),
+      progressPct: 100,
+    };
+  }, [audit, replayOverlay]);
+
   const insights = activeLog?.semantic_match_insights ?? null;
   const isHit = activeLog?.cache_status === 'exact_hit' || activeLog?.cache_status === 'semantic_hit';
-
-  const renderSemanticInsights = () => {
-    if (!activeLog || !insights) return null;
-    const isSemanticHit = activeLog.cache_status === 'semantic_hit';
-    const isMiss = activeLog.cache_status === 'miss';
-    if (!isSemanticHit && !isMiss) return null;
-
-    if (isMiss) {
-      const friendlyReason =
-        'No matching cached answer was found for this question, so a fresh response was generated directly by the AI model.';
-      return (
-        <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--muted)]/25 p-4">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--foreground)]">Reason</p>
-            <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">{friendlyReason}</p>
-          </div>
-          <RejectedCandidatesList candidates={insights.rejected_candidates} />
-        </div>
-      );
-    }
-
-    const matched = insights.matched_queries[0];
-    const threshold = insights.similarity_threshold ?? 0.82;
-    const recallFloor = insights.stage2_recall_floor ?? 0.58;
-    const simScore = matched?.similarity_score ?? activeLog.similarity_score ?? null;
-    const decisionLabel = 'SEMANTIC HIT';
-    const matchedQueryText = matched?.previous_query || insights.selected_previous_query || activeLog.matched_query || null;
-
-    const base = insights.validation_explanation?.trim();
-    const whyText =
-      simScore !== null
-        ? simScore >= threshold
-          ? base || `Cosine similarity (${simScore.toFixed(4)}) met the configured threshold (${threshold.toFixed(4)}) and passed intent compatibility validation.`
-          : `Similarity (${simScore.toFixed(4)}) fell inside the two-stage recall window (${recallFloor.toFixed(4)}–${threshold.toFixed(4)}) and Stage-2 intent validation confirmed equivalence${base ? `: ${base}` : '.'}`
-        : base || 'Matched previously cached query.';
-
-    return (
-      <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--muted)]/25 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--foreground)]">Semantic Match Insights</p>
-            <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5">Two-stage vector retrieval + intent compatibility validation</p>
-          </div>
-          <span
-            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
-            style={insights.cache_decision === 'HIT' ? { backgroundColor: 'var(--hit-bg)', color: 'var(--hit-text)' } : { backgroundColor: 'var(--miss-bg)', color: 'var(--miss-text)' }}
-          >
-            {decisionLabel}
-          </span>
-        </div>
-
-        {isSemanticHit && (
-          <div className="space-y-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-              Matched Cached Query ({matchedQueryText ? '1/1' : '0/1'})
-            </p>
-            {matchedQueryText ? (
-              <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[var(--muted)] text-[var(--foreground)]">#{matched?.rank ?? 1}</span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--hit-bg)', color: 'var(--hit-text)' }}>Selected Match</span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--hit-bg)', color: 'var(--hit-text)' }}>{matched?.intent_status || 'Compatible'}</span>
-                  </div>
-                  {simScore !== null && (
-                    <div className="text-[11px] font-mono text-[var(--foreground)]">
-                      Similarity: <strong>{simScore.toFixed(4)}</strong> ({(simScore * 100).toFixed(1)}%)
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs text-[var(--foreground)] font-medium whitespace-pre-wrap">{matchedQueryText}</p>
-              </div>
-            ) : (
-              <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--card)] text-xs text-[var(--muted-foreground)]">
-                No intent-compatible cached queries matched.
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--card)] space-y-2 text-xs">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--foreground)]">Validation Summary</p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-            <div className="rounded-md bg-[var(--muted)]/40 px-2.5 py-1.5">
-              <span className="text-[var(--muted-foreground)] block">Decision</span>
-              <span className="font-semibold text-[var(--foreground)]">{decisionLabel}</span>
-            </div>
-            <div className="rounded-md bg-[var(--muted)]/40 px-2.5 py-1.5">
-              <span className="text-[var(--muted-foreground)] block">Similarity Score</span>
-              <span className="font-mono font-semibold text-[var(--foreground)]">
-                {simScore !== null ? `${simScore.toFixed(4)} (${(simScore * 100).toFixed(1)}%)` : 'N/A'}
-              </span>
-            </div>
-            <div className="rounded-md bg-[var(--muted)]/40 px-2.5 py-1.5">
-              <span className="text-[var(--muted-foreground)] block">Configured Threshold</span>
-              <span className="font-mono font-semibold text-[var(--foreground)]">
-                {threshold.toFixed(4)} ({(threshold * 100).toFixed(1)}%)
-              </span>
-            </div>
-          </div>
-          <p className="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
-            <strong className="text-[var(--foreground)]">Why:</strong> {whyText}
-          </p>
-        </div>
-
-        <RejectedCandidatesList candidates={insights.rejected_candidates} />
-      </div>
-    );
-  };
+  const matched = insights?.matched_queries?.[0];
+  const threshold = insights?.similarity_threshold ?? 0.82;
+  const simScore = matched?.similarity_score ?? activeLog?.similarity_score ?? null;
 
   return (
     <Dialog open={Boolean(activeLog)} onClose={onClose} className="relative z-50">
       <div className="fixed inset-0 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs">
-        {activeLog && (
+        {activeLog && audit && displayedTrace && (
           <DialogPanel className="bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl max-w-2xl w-full p-5 sm:p-6 space-y-4 max-h-[88vh] overflow-y-auto custom-scrollbar animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">Request Execution Trace</span>
+                <span className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">
+                  Request Execution Trace
+                </span>
                 <p className="font-mono text-xs text-[var(--muted-foreground)] mt-0.5">
-                  {activeLog.request_id || `req-${activeLog.id.slice(0, 8)}`}
+                  {activeLog.request_id || `req-${activeLog.id.slice(0, 8)}`} ·{' '}
+                  {getLanguageLabel(activeLog.detected_language)} ·{' '}
+                  {formatIstDateTime(activeLog.created_at)}
                 </p>
               </div>
-              <button type="button" aria-label="Close modal" onClick={onClose} className="p-1.5 rounded-lg hover:bg-[var(--muted)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition cursor-pointer">
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={onClose}
+                className="p-1.5 rounded-lg hover:bg-[var(--muted)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="flex flex-wrap items-start justify-between gap-4 py-3 border-y border-[var(--border)] text-xs">
-              <div>
-                <span className="text-[var(--muted-foreground)] block">Cache Outcome</span>
-                <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full font-semibold text-[10px] uppercase" style={getBadgeStyle(activeLog.cache_status)}>
-                  {getBadgeLabel(activeLog.cache_status)}
-                </span>
-              </div>
-              {isHit && (
-                <div>
-                  <span className="text-[var(--muted-foreground)] block">Cache Lookup</span>
-                  <span className="font-mono font-semibold text-[var(--foreground)] mt-1 block">{activeLog.cache_lookup_latency_ms}ms</span>
-                </div>
-              )}
-              {!isHit && activeLog.cache_status !== 'blocked' && (
-                <div>
-                  <span className="text-[var(--muted-foreground)] block">LLM Latency</span>
-                  <span className="font-mono font-semibold text-[var(--foreground)] mt-1 block">
-                    {activeLog.llm_latency_ms ?? Math.max(0, activeLog.total_latency_ms - activeLog.cache_lookup_latency_ms)}ms
-                  </span>
-                </div>
-              )}
-              {activeLog.cache_status === 'blocked' && (
-                <div>
-                  <span className="text-[var(--muted-foreground)] block">Guardrail Check</span>
-                  <span className="font-mono font-semibold text-[var(--foreground)] mt-1 block">
-                    {activeLog.total_latency_ms}ms (LLM: {activeLog.llm_latency_ms ?? 0}ms)
-                  </span>
-                </div>
-              )}
-              {activeLog.cache_status !== 'miss' && (
-                <div>
-                  <span className="text-[var(--muted-foreground)] block">Total Latency</span>
-                  <span className="font-mono font-semibold mt-1 block" style={{ color: 'var(--stat-number)' }}>{activeLog.total_latency_ms}ms</span>
-                </div>
-              )}
-              <div>
-                <span className="text-[var(--muted-foreground)] block">Language</span>
-                <span className="font-semibold text-[var(--foreground)] mt-1 block">{getLanguageLabel(activeLog.detected_language)}</span>
-              </div>
-            </div>
+            {/* Unified State-Reactive Audit & Replay Trace Card */}
+            <ExecutionTraceCard
+              title="Pipeline Replay & Audit"
+              statusLabel={displayedTrace.statusLabel}
+              tone={displayedTrace.tone}
+              steps={displayedTrace.steps}
+              preview={displayedTrace.preview}
+              activeSubsystems={displayedTrace.activeSubsystems}
+              modelLabel={activeLog.model}
+              tokensLabel={audit.tokensLabel}
+              elapsedMs={activeLog.total_latency_ms}
+              progressPct={displayedTrace.progressPct}
+              onReplay={startReplay}
+              replaying={replaying}
+            />
 
+            {/* Query & Response Details */}
             <div className="space-y-3">
               <div className="space-y-1.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">User&apos;s Current Query</p>
-                <CodeBox maxH="max-h-28">{insights?.current_query || activeLog.query_preview}</CodeBox>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  User&apos;s Query
+                </p>
+                <CodeBox maxH="max-h-24">{insights?.current_query || activeLog.query_preview}</CodeBox>
               </div>
 
-              {isHit && (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold" style={{ backgroundColor: 'var(--hit-bg)', color: 'var(--hit-text)' }}>
-                      {activeLog.cache_status === 'exact_hit' ? <Zap className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      {activeLog.cache_status === 'exact_hit' ? 'Exact Cache Match' : 'PostgreSQL Semantic Match'} · +{activeLog.tokens_saved} tokens saved
-                    </span>
-                    {activeLog.cache_status === 'exact_hit' ? (
-                      <span className="font-mono text-[11px] text-[var(--muted-foreground)]">100% SHA-256 Key Match</span>
-                    ) : activeLog.similarity_score !== null && activeLog.similarity_score !== undefined ? (
-                      <span className="font-mono text-xs font-bold" style={{ color: 'var(--stat-number)' }}>
-                        {(activeLog.similarity_score * 100).toFixed(1)}% Similarity Score
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {(activeLog.cache_status === 'exact_hit' ? activeLog.matched_query : !insights) && (
-                    <div className="space-y-1">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] block">
-                        {activeLog.cache_status === 'exact_hit' ? 'Original Exact Cached Query' : 'Matched Original Cached Query'}
-                      </span>
-                      <p className="text-xs font-medium text-[var(--foreground)] bg-[var(--card)] px-3 py-2 rounded-lg border border-[var(--border)]">
-                        {inspecting && !activeLog.matched_query ? 'Loading matched query...' : activeLog.matched_query || activeLog.query_preview}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] block">
-                      {activeLog.cache_status === 'exact_hit' ? 'Exact Cached LLM Response Returned' : 'Cached LLM Response Returned to User'}
-                    </span>
-                    <CodeBox>
-                      {inspecting && !insights?.returned_cached_response && !activeLog.response_preview
-                        ? 'Loading cached response...'
-                        : insights?.returned_cached_response || activeLog.response_preview || 'Cached response served.'}
-                    </CodeBox>
-                  </div>
-                </div>
-              )}
-
-              {activeLog.cache_status === 'miss' && activeLog.response_preview && (
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] block">
-                    Newly Generated LLM Response (Fresh API Execution)
-                  </span>
-                  <CodeBox maxH="max-h-36">{activeLog.response_preview}</CodeBox>
-                </div>
-              )}
-
-              {(activeLog.cache_status === 'blocked' || activeLog.cache_status === 'error' || activeLog.cache_status === 'fetch') && (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase" style={getBadgeStyle(activeLog.cache_status)}>
-                      {getBadgeLabel(activeLog.cache_status)}
-                    </span>
-                    {activeLog.error_type && <span className="font-mono text-[11px] text-[var(--muted-foreground)]">{activeLog.error_type}</span>}
-                  </div>
-                  <p className="text-xs text-[var(--muted-foreground)]">
-                    {activeLog.error_message || (activeLog.cache_status === 'fetch' ? 'Live MCP tool fetched real-time web data.' : activeLog.cache_status === 'blocked' ? 'Request was blocked by AI Guardrails before reaching the LLM.' : activeLog.response_preview || 'Execution failed before a response could be cached.')}
+              {(isHit || activeLog.response_preview) && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                    {isHit ? 'Cached Response Returned' : 'Response Output'}
                   </p>
-                  {(activeLog.cache_status === 'blocked' || activeLog.cache_status === 'fetch') && activeLog.response_preview && activeLog.response_preview !== activeLog.error_message && (
-                    <CodeBox maxH="max-h-36">{activeLog.response_preview}</CodeBox>
-                  )}
+                  <CodeBox>
+                    {inspecting && !insights?.returned_cached_response && !activeLog.response_preview
+                      ? 'Loading response...'
+                      : insights?.returned_cached_response || activeLog.response_preview || 'Cached response served.'}
+                  </CodeBox>
                 </div>
               )}
+
+              {activeLog.cache_status === 'semantic_hit' && insights?.validation_explanation && (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/70 p-3 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--muted-foreground)]">
+                    <span className="font-sans font-semibold uppercase tracking-wider text-[var(--foreground)]">
+                      Intent Validation
+                    </span>
+                    {simScore !== null && (
+                      <span>
+                        Similarity {simScore.toFixed(4)} vs threshold {threshold.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
+                    {insights.validation_explanation}
+                  </p>
+                </div>
+              )}
+
+              {insights && <RejectedCandidatesList candidates={insights.rejected_candidates} />}
             </div>
 
-            {renderSemanticInsights()}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] pt-1">
-              <span>
-                Input: <strong className="text-[var(--foreground)]">{activeLog.input_tokens}</strong> · Output: <strong className="text-[var(--foreground)]">{activeLog.output_tokens}</strong>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] pt-1 border-t border-[var(--border)]">
+              <span className="font-mono text-[11px] tabular-nums">
+                {isHit ? (
+                  <>
+                    Consumed: <strong className="text-[var(--foreground)]">0</strong> · Saved:{' '}
+                    <strong style={{ color: 'var(--hit-text)' }}>
+                      +{(activeLog.tokens_saved ?? 0).toLocaleString()}
+                    </strong>{' '}
+                    (In {activeLog.input_tokens.toLocaleString()} · Out {activeLog.output_tokens.toLocaleString()})
+                  </>
+                ) : (
+                  <>
+                    In: <strong className="text-[var(--foreground)]">{activeLog.input_tokens.toLocaleString()}</strong> · Out:{' '}
+                    <strong className="text-[var(--foreground)]">{activeLog.output_tokens.toLocaleString()}</strong>
+                  </>
+                )}
               </span>
-              <button type="button" onClick={onClose} className="px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-foreground)] rounded-lg hover:opacity-90 transition cursor-pointer">
-                Close
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-foreground)] rounded-lg hover:opacity-90 transition cursor-pointer"
+              >
+                Close Trace
               </button>
             </div>
           </DialogPanel>
